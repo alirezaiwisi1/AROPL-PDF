@@ -11,6 +11,8 @@ name: Release
 on:
   push:
     tags: ['v*']
+    # test builds of the website-style reader (dry run, debug key when no release key); drop before merging
+    branches: [feat/site-reader-ui]
   workflow_dispatch:
 
 permissions:
