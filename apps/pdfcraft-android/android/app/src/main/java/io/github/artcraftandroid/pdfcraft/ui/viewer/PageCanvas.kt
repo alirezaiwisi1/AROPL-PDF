@@ -283,11 +283,12 @@ private fun DrawScope.drawPages(state: ViewerState, images: PageImages, gen: Lon
         // a thin shadow line around the paper, as a printed page on a grey desk
         drawRect(look.pageShadow, topLeft = Offset(r.left - 1f, r.top - 1f), size = Size(r.width + 2f, r.height + 2f))
         val base = images.get(ImageKey(i, gen, state.baseLevel())) ?: images.get(ImageKey(i, gen, 0)) ?: images.latestBase(i)
-        val dark = look.veil?.dark(i, base?.nativeDark == true) == true
+        val veil = look.veil
+        val dark = veil != null && veil.dark(i, base?.nativeDark == true)
         // the pictures a dark page keeps in colour, on screen
-        val kept = if (dark) {
+        val kept = if (veil != null && dark) {
             val k = r.width / state.pages[i].width
-            look.veil?.boxes?.get(i)?.map { b -> Rect(r.left + b[0] * k, r.top + b[1] * k, r.left + b[2] * k, r.top + b[3] * k) }.orEmpty()
+            veil.boxes[i]?.map { b -> Rect(r.left + b[0] * k, r.top + b[1] * k, r.left + b[2] * k, r.top + b[3] * k) }.orEmpty()
         } else emptyList()
         drawRect(if (dark) Veil.Paper else Color.White, topLeft = r.topLeft, size = r.size)
         if (base != null) drawImageIn(base, r, dark, kept)

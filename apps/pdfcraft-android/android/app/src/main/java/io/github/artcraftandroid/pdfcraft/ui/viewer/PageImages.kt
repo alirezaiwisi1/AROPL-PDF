@@ -66,7 +66,8 @@ class PageImages(
     private val job = SupervisorJob(scope.coroutineContext[Job])
 
     init {
-        repeat(workers) { scope.launch(job) { work() } }
+        val workScope = CoroutineScope(scope.coroutineContext + job)
+        repeat(workers) { workScope.launch { work() } }
     }
 
     /** Stop the workers and drop the images (the document closed). */
