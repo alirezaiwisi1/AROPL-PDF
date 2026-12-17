@@ -485,7 +485,6 @@
     <string name="props_allowed">Permitido</string>
     <string name="props_not_allowed">Não permitido</string>
     <string name="sheet_reading_mode">Modo de leitura</string>
-    <string name="sheet_night_mode">Modo noturno</string>
     <string name="sheet_tab_contents">Sumário</string>
     <string name="sheet_tab_bookmarks">Favoritos</string>
     <string name="sheet_no_contents">Este documento não tem sumário.</string>

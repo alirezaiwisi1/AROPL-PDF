@@ -495,7 +495,6 @@
     <string name="props_allowed">Povolené</string>
     <string name="props_not_allowed">Nepovolené</string>
     <string name="sheet_reading_mode">Režim čítania</string>
-    <string name="sheet_night_mode">Nočný režim</string>
     <string name="sheet_tab_contents">Obsah</string>
     <string name="sheet_tab_bookmarks">Záložky</string>
     <string name="sheet_no_contents">Tento dokument nemá obsah.</string>

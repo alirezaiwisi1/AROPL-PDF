@@ -229,7 +229,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             }
             doc.writable = writable
             loadLinks(eng, doc)
-            doc.controller.nightMode = savedNightMode
+            doc.controller.veil.switch(savedVeil)
             doc.viewer.switchMode(savedPageMode, savedSpread)
             // a file left in Reading Mode reopens in it, unless it was opened for a tool
             readingMode = recent?.reading == true && pendingTool == null
@@ -887,7 +887,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         appPrefs.edit().putBoolean("twoPagesOnPhones", on).apply()
     }
 
-    val savedNightMode: Boolean get() = appPrefs.getBoolean("nightMode", false)
+    /** Veil, the reader's dark mode (it replaced Night Mode, whose setting it keeps). */
+    val savedVeil: Boolean get() = appPrefs.getBoolean("nightMode", false)
 
     fun setPageMode(doc: OpenDocument, mode: io.github.artcraftandroid.pdfcraft.ui.viewer.PageMode, spread: io.github.artcraftandroid.pdfcraft.ui.viewer.Spread = io.github.artcraftandroid.pdfcraft.ui.viewer.Spread.None) {
         // leaving Reading Mode: a canvas laid out already followed the page read; else it shows it on layout
@@ -903,9 +904,16 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         appPrefs.edit().putString("pageMode", saved).apply()
     }
 
-    fun setNightMode(doc: OpenDocument, on: Boolean) {
-        doc.controller.nightMode = on
+    fun setVeil(doc: OpenDocument, on: Boolean) {
+        doc.controller.veil.switch(on)
         appPrefs.edit().putBoolean("nightMode", on).apply()
+    }
+
+    /** The boxes (points) Veil keeps in colour on [page]: its pictures, not its forms, specks or a whole-page scan. */
+    suspend fun veilBoxes(doc: OpenDocument, page: Int): List<FloatArray> {
+        val size = doc.info.pages.getOrNull(page) ?: return emptyList()
+        val shown = pagePictures(doc, page).filter { it.kind == "image" }.map { it.shown }
+        return io.github.artcraftandroid.pdfcraft.ui.viewer.keptPictures(shown, size.width, size.height)
     }
 
     fun openReadingMode(doc: OpenDocument) {
@@ -1744,21 +1752,26 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         viewModelScope.launch { imageUnder(doc, at)?.let { editImage = it } }
     }
 
+    /** A picture on a page: its number, "image" or "form", the part of it that shows and its whole box (points). */
+    private class PagePicture(val number: Int, val kind: String, val shown: FloatArray, val rect: FloatArray)
+
+    /** The pictures drawn on [page], in drawing order. */
+    private suspend fun pagePictures(doc: OpenDocument, page: Int): List<PagePicture> {
+        val eng = engine ?: return emptyList()
+        val r = runCatching { eng.tool("page_images", mapOf("doc" to doc.id, "page" to page + 1)) }.getOrNull() ?: return emptyList()
+        val arr = r.optJSONArray("images") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val full = o.optJSONArray("rect") ?: return@mapNotNull null
+            val shown = o.optJSONArray("visible_rect") ?: full
+            PagePicture(o.optInt("image"), o.optString("kind"), FloatArray(4) { k -> shown.optDouble(k).toFloat() }, FloatArray(4) { k -> full.optDouble(k).toFloat() })
+        }
+    }
+
     /** The picture drawn under [at], topmost first, if any. */
     private suspend fun imageUnder(doc: OpenDocument, at: PagePoint): io.github.artcraftandroid.pdfcraft.ui.viewer.EditImage? {
-        val eng = engine ?: return null
-        val r = runCatching { eng.tool("page_images", mapOf("doc" to doc.id, "page" to at.page + 1)) }.getOrNull() ?: return null
-        val arr = r.optJSONArray("images") ?: return null
-        for (i in arr.length() - 1 downTo 0) {
-            val o = arr.optJSONObject(i) ?: continue
-            val rect = (o.optJSONArray("visible_rect") ?: o.optJSONArray("rect")) ?: continue
-            val box = FloatArray(4) { k -> rect.optDouble(k).toFloat() }
-            if (at.x in box[0]..box[2] && at.y in box[1]..box[3]) {
-                val full = o.optJSONArray("rect") ?: rect
-                return io.github.artcraftandroid.pdfcraft.ui.viewer.EditImage(at.page, o.optInt("image"), FloatArray(4) { k -> full.optDouble(k).toFloat() })
-            }
-        }
-        return null
+        val p = pagePictures(doc, at.page).lastOrNull { at.x in it.shown[0]..it.shown[2] && at.y in it.shown[1]..it.shown[3] } ?: return null
+        return io.github.artcraftandroid.pdfcraft.ui.viewer.EditImage(at.page, p.number, p.rect)
     }
 
     /** The menu a long press on an empty part of a page opens. */
