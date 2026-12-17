@@ -38,6 +38,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.foundation.magnifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.imePadding
@@ -83,6 +86,26 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
+    // E-ink mode keeps its black and white; otherwise the reader wears the website reader's dark tokens
+    if (io.github.artcraftandroid.pdfcraft.ui.AppMotion.eInk) {
+        ViewerScreenContent(vm, doc)
+        return
+    }
+    val sc = SiteReaderPdfColors
+    val scheme = androidx.compose.material3.MaterialTheme.colorScheme.copy(
+        primary = sc.accent, onPrimary = sc.onAccent, surface = sc.surface, onSurface = sc.text, background = sc.surface, onBackground = sc.text,
+        surfaceVariant = sc.surfaceRaised, onSurfaceVariant = sc.textSecondary, outline = sc.divider, surfaceContainer = sc.surfaceRaised,
+        surfaceContainerHigh = sc.surfaceRaised, surfaceContainerHighest = sc.surfaceRaised, surfaceContainerLow = sc.surface,
+    )
+    androidx.compose.runtime.CompositionLocalProvider(io.github.artcraftandroid.pdfcraft.ui.LocalPdfColors provides sc) {
+        androidx.compose.material3.MaterialTheme(colorScheme = scheme, typography = androidx.compose.material3.MaterialTheme.typography) {
+            ViewerScreenContent(vm, doc)
+        }
+    }
+}
+
+@Composable
+private fun ViewerScreenContent(vm: AppViewModel, doc: OpenDocument) {
     val c = pdfColors
     val ctl = doc.controller
     val scope = rememberCoroutineScope()
@@ -90,9 +113,20 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
     val view = LocalView.current
     val context = LocalContext.current
 
-    // The system bars go with the viewer's bars.
+    // The website's bar stands in for the top bar and the quick toolbar while no tool, Find or form
+    // field bar is up; it hides 3 s after the last touch, unless the page number is being typed.
+    val siteBar = ctl.tool == ViewerTool.None && !ctl.searching && vm.fieldActions == null
+    var barTouches by remember { mutableIntStateOf(0) }
+    var pageTyping by remember { mutableStateOf(false) }
+    if (siteBar) SiteReaderAutoHide(ctl, barTouches, held = pageTyping || doc.selection.selection != null)
+    val noteOrientation = rememberSiteReaderOrientation(vm, doc)
+    val keyFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(doc) { runCatching { keyFocus.requestFocus() } }
+    val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
+    // The system bars go with the viewer's bars (in landscape the reader is full screen, as the site's).
     val statusBar = vm.statusBarInDocuments
-    DisposableEffect(ctl.barsVisible, statusBar, c.dark) {
+    DisposableEffect(ctl.barsVisible, statusBar, c.dark, landscape) {
         val window = (context as? Activity)?.window
         if (window != null) {
             val insets = WindowCompat.getInsetsController(window, view)
@@ -100,8 +134,8 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
             // the status bar stays hidden in the viewer (a black band where the camera is), as the
             // reference's, unless Extra Features shows it with the bars; the navigation bar comes and
             // goes with the viewer's bars
-            if (statusBar && ctl.barsVisible) insets.show(WindowInsetsCompat.Type.statusBars()) else insets.hide(WindowInsetsCompat.Type.statusBars())
-            if (ctl.barsVisible) insets.show(WindowInsetsCompat.Type.navigationBars()) else insets.hide(WindowInsetsCompat.Type.navigationBars())
+            if (statusBar && ctl.barsVisible && !landscape) insets.show(WindowInsetsCompat.Type.statusBars()) else insets.hide(WindowInsetsCompat.Type.statusBars())
+            if (ctl.barsVisible && !landscape) insets.show(WindowInsetsCompat.Type.navigationBars()) else insets.hide(WindowInsetsCompat.Type.navigationBars())
             // light status icons on the black band, as the reference has in both themes; shown, they
             // sit on the top bar's colour
             insets.isAppearanceLightStatusBars = statusBar && !c.dark
@@ -126,7 +160,15 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
     var quickExtraPx by remember { mutableIntStateOf(0) }
     val bottomPx = with(density) { if (ctl.tool == ViewerTool.None) QuickBarHeight.toPx() + quickExtraPx else BottomBarHeight.toPx() }
     // keyed on the document too: one opened over another (Create, Combine) has a fresh page view
-    LaunchedEffect(doc, ctl.barsVisible, statusPx, navPx, ctl.searching, ctl.tool, vm.readingMode, bottomPx, statusBar) {
+    LaunchedEffect(doc, ctl.barsVisible, statusPx, navPx, ctl.searching, ctl.tool, vm.readingMode, bottomPx, statusBar, siteBar) {
+        if (siteBar) {
+            // the site's page column: 20 px above the first page and 60 px under the last, the bar floating over it
+            doc.viewer.setPadding(
+                top = statusPx + with(density) { SiteReader.padTop.toPx() },
+                bottom = navPx + with(density) { SiteReader.padBottom.toPx() },
+            )
+            return@LaunchedEffect
+        }
         val bottomShown = ctl.barsVisible && !ctl.searching && !vm.readingMode
         doc.viewer.setPadding(
             // with the status bar in documents, the page goes up to the top edge once the bars hide
@@ -147,18 +189,11 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
         }
     }
 
-    // Opening the document, scrolling and zooming show the scrubber and page pill for a while.
+    // When the page last moved (the scrubber, not shown by the website-style reader, used to follow it).
     LaunchedEffect(doc) {
         snapshotFlow { Triple(doc.viewer.scrollX, doc.viewer.scrollY, doc.viewer.zoom) }.collect {
             ctl.lastMoved = SystemClock.uptimeMillis()
         }
-    }
-    var indicatorVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(ctl.lastMoved) {
-        if (ctl.lastMoved == 0L) return@LaunchedEffect
-        indicatorVisible = true
-        delay(ViewerController.INDICATOR_MS)
-        indicatorVisible = false
     }
 
     // The hint a tool shows when it starts.
@@ -173,13 +208,22 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
 
     val search = doc.search
     val selection = doc.selection
-    // on a desktop, zoom buttons at the bottom right: with the bars, or for a moment when the mouse
-    // comes near the corner or the wheel zooms, as the reference has them
-    val config = androidx.compose.ui.platform.LocalConfiguration.current
-    val desktop = remember(config) { isDesktop(context, config) }
-    val zoomButtons = remember(doc) { ZoomButtonsState(scope) }
-    LaunchedEffect(ctl.barsVisible) { if (!ctl.barsVisible) zoomButtons.hide() }
-    val canvasLook = CanvasLook(background = c.desk, pageShadow = c.pageEdge, invert = ctl.nightMode)
+    // Night Mode is the site's smart dark mode (pictures keep their colours, dark pages stay); E-ink keeps the plain inversion
+    val canvasLook = CanvasLook(
+        background = c.desk, pageShadow = c.pageEdge, invert = ctl.nightMode,
+        smartDark = if (io.github.artcraftandroid.pdfcraft.ui.AppMotion.eInk) null else doc.smartDark,
+        darkPaper = SiteReader.darkPaper,
+    )
+    fun zoomStep(f: Float) {
+        val v = doc.viewer
+        // the reading place stays put: zoom about the line 80 dp under the top of the pages
+        v.zoomBy(f, Offset(v.viewW / 2f, v.padTop + with(density) { 80.dp.toPx() }))
+    }
+    fun turn(by: Int) {
+        val v = doc.viewer
+        v.goToPage((v.currentPage + by).coerceIn(0, doc.pageCount - 1))
+    }
+    fun toggleDark() = vm.setNightMode(doc, !ctl.nightMode)
 
     BackHandler(enabled = ctl.searching || ctl.tool != ViewerTool.None || selection.selection != null) {
         when {
@@ -191,7 +235,17 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
 
     // a magnifier over the text while a selection handle is dragged, as the reference shows one
     Box(
-        Modifier.fillMaxSize().background(c.desk).magnifier(
+        Modifier.fillMaxSize().background(c.desk)
+            // the website reader's keys (a keyboard or a remote): Esc, arrows, Page Up/Down, D, + and −
+            .onKeyEvent { e ->
+                siteBar && !pageTyping && ctl.sheet == ViewerSheet.None && siteReaderKey(
+                    e, onClose = { vm.closeDocument() }, onPrevious = { turn(-1) }, onNext = { turn(1) },
+                    onDark = { toggleDark() }, onZoom = { zoomStep(it) },
+                )
+            }
+            .focusRequester(keyFocus)
+            .focusable()
+            .magnifier(
             sourceCenter = { selection.magnifierAt ?: Offset.Unspecified },
             magnifierCenter = { selection.magnifierAt?.let { it - Offset(0f, with(density) { 56.dp.toPx() }) } ?: Offset.Unspecified },
             zoom = 1.25f,
@@ -211,11 +265,19 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
             images = doc.images,
             generation = doc.info.generation.toLong(),
             look = canvasLook,
-            gap = with(density) { (if (c.dark) 3f else 4f).toDp() },
+            // the site's column: 16 px between pages, 12 px at the sides, pages at most 900 px wide
+            gap = SiteReader.pageGap,
+            margin = siteSideMargin(with(density) { doc.viewer.viewW.toDp() }.value),
             gesturesEnabled = gesturesForTool,
             onTap = { p, at ->
+                noteOrientation()
+                val modePage = if (ctl.tool == ViewerTool.None && canvasLook.smartDark != null) {
+                    doc.viewer.visiblePages().firstOrNull { PageModeButton.hit(doc.viewer.pageRectOnScreen(it), p, density.density) }
+                } else null
                 when {
                     selection.selection != null -> selection.clear()
+                    // a page's ◐ button: just that page dark or light
+                    modePage != null -> doc.smartDark.toggle(modePage, doc.info.generation.toLong(), ctl.nightMode, doc.images.latestBase(modePage)?.bitmap)
                     ctl.tool == ViewerTool.Edit -> vm.editTap(doc, at)
                     vm.tapField(doc, at) -> Unit
                     vm.tapComment(doc, at) -> Unit
@@ -236,12 +298,7 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
             onDoubleTap = { if (ctl.tool == ViewerTool.None && !ctl.searching) ctl.barsVisible = false },
             // with no tool out, a mouse drag selects text, as a desktop does
             onMouseSelect = if (ctl.tool == ViewerTool.None) selection::selectSpan else null,
-            onMouseHover = { p ->
-                val v = doc.viewer
-                val corner = with(density) { p.x > v.viewW - ZOOM_CORNER_WIDTH.toPx() && p.y > v.viewH - ZOOM_CORNER_HEIGHT.toPx() }
-                if (desktop && corner) zoomButtons.poke()
-            },
-            onWheelZoom = { if (desktop) zoomButtons.poke() },
+            onGestureStart = { noteOrientation() },
             onLongPress = { p, at ->
                 if (at != null) scope.launch {
                     val slop = 12f / doc.viewer.pixelsPerPoint(at.page).coerceAtLeast(0.1f) * density.density
@@ -257,6 +314,7 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
                 drawSearchHits(doc)
                 drawSelection(doc)
                 drawLinkFlash(doc)
+                if (ctl.tool == ViewerTool.None && canvasLook.smartDark != null) drawPageModeButtons(doc)
             },
         )
 
@@ -273,75 +331,23 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
         }
         if (ctl.tool == ViewerTool.FillSign) vm.selectedFill?.let { FillElementMenu(vm, doc, it) }
 
-        // Scrubber and page pill (continuous, three pages or more).
-        Box(Modifier.fillMaxSize().then(cutoutSides)) {
-            if (vm.readingMode) {
-                Unit
-            } else if (doc.pageCount >= 3 && doc.viewer.mode == PageMode.SinglePage) {
-                HorizontalScrubber(
-                    doc = doc,
-                    visible = indicatorVisible && !ctl.searching,
-                    bottom = with(density) { doc.viewer.padBottom.toDp() },
-                    onDrag = { ctl.lastMoved = SystemClock.uptimeMillis() },
-                    onTap = { ctl.goToPage = true },
-                )
-            } else if (doc.pageCount >= 3) {
-                Scrubber(
-                    doc = doc,
-                    visible = indicatorVisible && !ctl.searching,
-                    top = with(density) { (doc.viewer.padTop).toDp() },
-                    bottom = with(density) { (doc.viewer.padBottom).toDp() },
-                    onDrag = { ctl.lastMoved = SystemClock.uptimeMillis() },
-                    onTap = { ctl.goToPage = true },
-                )
-            }
-
-            if (desktop && !vm.readingMode) ZoomButtons(
-                doc.viewer,
-                visible = ctl.tool == ViewerTool.None && !ctl.searching && (ctl.barsVisible || zoomButtons.showing),
-                // above the bottom bar when it shows
-                bottom = maxOf(122.dp, with(density) { doc.viewer.padBottom.toDp() } + 12.dp),
-                onHover = { if (!ctl.barsVisible) zoomButtons.poke() },
-                modifier = Modifier.align(Alignment.BottomEnd),
-            )
-        }
-
         HintToast(hint)
-
-        // the file's name in a translucent white chip under the top bar for a moment after it opens
-        // (80 % white: grey over the desk, near-white over a page, as the reference's)
-        var nameChip by remember(doc) { mutableStateOf(false) }
-        LaunchedEffect(doc) {
-            delay(900)
-            nameChip = true
-            delay(2000)
-            nameChip = false
-        }
-        androidx.compose.animation.AnimatedVisibility(
-            nameChip && ctl.tool == ViewerTool.None,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = with(density) { doc.viewer.padTop.toDp() } + 22.dp),
-            enter = androidx.compose.animation.fadeIn(), exit = androidx.compose.animation.fadeOut(),
-        ) {
-            Row(
-                Modifier.height(32.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(5.dp)).background(Color(0xCCFFFFFF))
-                    .border(0.5.dp, Color(0xFFF5F5F5), androidx.compose.foundation.shape.RoundedCornerShape(5.dp))
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(doc.title.removeSuffix(".pdf"), color = Color(0xFF202020), fontSize = 13.sp, maxLines = 1)
-                Spacer(Modifier.width(4.dp))
-                Text("PDF", color = Color(0xFF202020), fontSize = 11.sp)
-            }
-        }
 
         // The bars.
         Column(Modifier.fillMaxWidth().align(Alignment.TopCenter)) {
             Box(
                 Modifier.fillMaxWidth().height(with(density) { statusPx.toDp() })
-                    .background(if (!statusBar) Color.Black else if (ctl.barsVisible) c.surface else Color.Transparent),
+                    .background(
+                        when {
+                            siteBar -> if (!statusBar) c.desk else Color.Transparent
+                            !statusBar -> Color.Black
+                            ctl.barsVisible -> c.surface
+                            else -> Color.Transparent
+                        },
+                    ),
             )
             AnimatedVisibility(
-                ctl.barsVisible,
+                ctl.barsVisible && !siteBar,
                 enter = slideInVertically(tween(PdfMotion.BARS_MS)) { -it } + fadeIn(tween(PdfMotion.BARS_MS)),
                 exit = slideOutVertically(tween(PdfMotion.BARS_MS)) { -it } + fadeOut(tween(PdfMotion.BARS_MS)),
             ) {
@@ -399,12 +405,33 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
                 }
             }
         }
+        if (siteBar) SiteReaderBar(
+            visible = ctl.barsVisible,
+            page = doc.viewer.currentPage + 1,
+            pageCount = doc.pageCount,
+            darkOn = ctl.nightMode,
+            top = with(density) { statusPx.toDp() },
+            onLibrary = { vm.closeDocument() },
+            onPrevious = { turn(-1) },
+            onNext = { turn(1) },
+            onGoTo = { n -> doc.viewer.goToPage((n - 1).coerceIn(0, doc.pageCount - 1)) },
+            onZoomOut = { zoomStep(1f / SiteReader.ZOOM_STEP) },
+            onZoomIn = { zoomStep(SiteReader.ZOOM_STEP) },
+            onDark = { toggleDark() },
+            onMore = { ctl.sheet = if (ctl.sheet == ViewerSheet.More) ViewerSheet.None else ViewerSheet.More },
+            onTouch = { barTouches++ },
+            onHold = { typing ->
+                pageTyping = typing
+                if (!typing) runCatching { keyFocus.requestFocus() }
+            },
+            modifier = Modifier.align(Alignment.TopCenter).then(cutoutSides),
+        )
         // the Read Aloud player takes the bottom bar's place
         // while typing on the page, the bar (with its formatting) rides above the keyboard
         if (vm.readAloud == null && vm.fieldActions == null) Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter).then(if (vm.editing != null) Modifier.imePadding() else Modifier)) {
             vm.success?.let { SuccessBannerView(it, onClose = { vm.success = null }) }
             AnimatedVisibility(
-                ctl.barsVisible && !ctl.searching && !vm.readingMode,
+                ctl.barsVisible && !ctl.searching && !vm.readingMode && !siteBar,
                 enter = slideInVertically(tween(PdfMotion.BARS_MS)) { it } + fadeIn(tween(PdfMotion.BARS_MS)),
                 exit = slideOutVertically(tween(PdfMotion.BARS_MS)) { it } + fadeOut(tween(PdfMotion.BARS_MS)),
             ) {
@@ -429,7 +456,7 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
                 }
             }
             // the navigation bar's band stays solid while the bars show (also while searching)
-            if (ctl.barsVisible) Box(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars).background(c.navBand))
+            if (ctl.barsVisible && !siteBar) Box(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars).background(c.navBand))
         }
 
         // The active tool's sheets, over everything.
@@ -560,8 +587,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSelection(doc: 
     for (r in sel.rects) {
         val a = doc.viewer.pageToScreen(page, r[0], r[1])
         val b = doc.viewer.pageToScreen(page, r[2], r[3])
-        // the reference's light cyan, multiplied so the text stays black
-        drawRect(Color(0xFFADE1F5), topLeft = a, size = Size(b.x - a.x, b.y - a.y), blendMode = androidx.compose.ui.graphics.BlendMode.Multiply)
+        // the website reader's selection: its gold at 42 %
+        drawRect(SiteReader.selection, topLeft = a, size = Size(b.x - a.x, b.y - a.y))
     }
 }
 

@@ -18,6 +18,19 @@ The screens follow the reference phone app's layout and behaviour. The icons are
 `assets/icons`, turned into Compose path data at build time); the font is Inter; the name and the
 words are PdfCraft's own.
 
+## The reader (AROPL)
+
+The viewer looks and behaves like the Persian-AROPL website reader (`public/books/read/index.html`
+there): the site's dark tokens (`#090a0c` desk, `#fdc35e` gold, Vazirmatn), its floating pill bar
+(Library, previous, page / total, next, zoom out and in, smart dark mode, plus a ⋯ for the app's
+tools and sheets) that hides 3 s after the last touch and returns with a tap, pages in one column
+16 dp apart and at most 900 dp wide, and its **smart dark mode**: pages drawn through
+`invert(.86) hue-rotate(180deg)` with their pictures kept in colour, pages that are already dark left
+alone, a ◐ button on each page to switch just that one, on by default. Reading in landscape locks
+landscape again (full screen) when you come back, until the book is closed. Keys: Esc, ←/→,
+Page Up/Down, D, + and −. Tools (comment, draw, eraser, fill & sign, edit…) still open their own
+bars. Code: `ui/viewer/SiteReader.kt`, `ui/viewer/SmartDark.kt`.
+
 ## Layout
 
 | Path | What |

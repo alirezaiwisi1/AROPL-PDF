@@ -43,6 +43,9 @@ class OpenDocument(
     val search = SearchState(engine, id, scope)
     val selection = TextSelectionState(engine, id, scope)
 
+    /** The website reader's smart dark mode: per-page overrides, already-dark pages, picture boxes. */
+    val smartDark = io.github.artcraftandroid.pdfcraft.ui.viewer.SmartDark(engine, id, scope)
+
     /** A link's area flashing after it was tapped. */
     var linkFlash by mutableStateOf<LinkFlash?>(null)
 

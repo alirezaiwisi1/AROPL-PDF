@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- نوار خواننده، همان برچسب‌های خوانندهٔ سایت Persian-AROPL -->
+    <string name="reader_library">کتابخانه</string>
+    <string name="reader_previous_page">صفحهٔ قبل</string>
+    <string name="reader_next_page">صفحهٔ بعد</string>
+    <string name="reader_page_number">شمارهٔ صفحه</string>
+    <string name="reader_zoom_out">کوچک‌نمایی</string>
+    <string name="reader_zoom_in">بزرگ‌نمایی</string>
+    <string name="reader_smart_dark">حالت تاریک هوشمند</string>
+    <string name="reader_page_colour">تغییر حالت همین صفحه</string>
+</resources>

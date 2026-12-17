@@ -1227,4 +1227,19 @@
     <string name="service_action_forward">Forward 15 seconds</string>
     <!-- Translator note: notification button that stops reading aloud -->
     <string name="service_action_stop">Stop</string>
+
+    <!-- The reader bar, laid out as the Persian-AROPL website reader's -->
+    <!-- Translator note: the bar's first button; closes the book and goes back to the file list (the website calls its list the library). -->
+    <string name="reader_library">Library</string>
+    <string name="reader_previous_page">Previous page</string>
+    <string name="reader_next_page">Next page</string>
+    <!-- Translator note: accessibility label of the field showing and taking the page number. -->
+    <string name="reader_page_number">Page number</string>
+    <string name="reader_zoom_out">Zoom out</string>
+    <string name="reader_zoom_in">Zoom in</string>
+    <!-- Translator note: pages turn dark while pictures keep their colours and pages that are already dark stay as they are. -->
+    <string name="reader_smart_dark">Smart dark mode</string>
+    <!-- Translator note: the small round button on each page that turns just that page dark or light. -->
+    <string name="reader_page_colour">Switch this page\'s mode</string>
+    <string name="root_licence_vazirmatn">Vazirmatn typeface</string>
 </resources>

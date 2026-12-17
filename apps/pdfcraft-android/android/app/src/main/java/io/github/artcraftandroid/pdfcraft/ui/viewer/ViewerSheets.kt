@@ -112,6 +112,15 @@ fun MoreSheet(vm: AppViewModel, doc: OpenDocument) {
         }
         SheetDivider()
         Column(Modifier.verticalScroll(scroll).padding(top = 5.dp)) {
+            // the website-style reader bar has no Find, Share or quick toolbar: they are here
+            SheetRow(LucideIcons.Wrench, stringResource(R.string.common_tool_more_tools), { ctl.sheet = ViewerSheet.MoreTools }, chevron = true)
+            if (!vm.readingMode) SheetRow(LucideIcons.Search, stringResource(R.string.viewer_find_in_document), {
+                close()
+                doc.selection.clear()
+                ctl.searching = true
+            })
+            SheetRow(LucideIcons.Share2, stringResource(R.string.common_share), { close(); vm.share(doc) })
+            GroupDivider()
             // not in the reference: Extra Features adds it (#55)
             if (vm.propertiesInMenu) SheetRow(LucideIcons.Info, stringResource(R.string.sheet_properties), { ctl.sheet = ViewerSheet.Properties }, chevron = true)
             SheetRow(LucideIcons.Glasses, stringResource(R.string.sheet_view_settings), { ctl.sheet = ViewerSheet.ViewSettings }, chevron = true)
@@ -561,9 +570,9 @@ fun MoreToolsSheet(vm: AppViewModel, doc: OpenDocument) {
             return@PdfSheet
         }
         SheetTitle(stringResource(R.string.common_tool_more_tools))
-        val slots = toolbarSlots(androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp)
         val prefs = vm.quickToolbar
-        val tools = prefs.bar.drop(slots) + prefs.grid
+        // the reader shows no quick toolbar (the website's bar instead), so every tool is here
+        val tools = prefs.bar + prefs.grid
         // six to a row in 85 dp columns, as the reference lays them out
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 5.dp)) {
             val cell = minOf(85.dp, (maxWidth - 2.dp) / 6)

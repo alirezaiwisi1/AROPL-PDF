@@ -887,7 +887,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         appPrefs.edit().putBoolean("twoPagesOnPhones", on).apply()
     }
 
-    val savedNightMode: Boolean get() = appPrefs.getBoolean("nightMode", false)
+    // on unless turned off, as the website reader's smart dark mode (localStorage reader-dark, '1' by default)
+    val savedNightMode: Boolean get() = appPrefs.getBoolean("nightMode", true)
 
     fun setPageMode(doc: OpenDocument, mode: io.github.artcraftandroid.pdfcraft.ui.viewer.PageMode, spread: io.github.artcraftandroid.pdfcraft.ui.viewer.Spread = io.github.artcraftandroid.pdfcraft.ui.viewer.Spread.None) {
         // leaving Reading Mode: a canvas laid out already followed the page read; else it shows it on layout
@@ -905,6 +906,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     fun setNightMode(doc: OpenDocument, on: Boolean) {
         doc.controller.nightMode = on
+        // the switch sets every page again, dropping the pages switched by hand (as the site's)
+        doc.smartDark.clearOverrides()
         appPrefs.edit().putBoolean("nightMode", on).apply()
     }
 

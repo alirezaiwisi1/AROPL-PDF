@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
@@ -56,6 +57,13 @@ data class CanvasLook(
     val pageShadow: Color,
     /** Draw pages inverted (night mode): white paper becomes black. */
     val invert: Boolean = false,
+    /**
+     * With [smartDark] set, [invert] is the website reader's smart dark mode instead of the plain
+     * inversion: each page decides (its override, or already dark), pictures keep their colours.
+     */
+    val smartDark: SmartDark? = null,
+    /** The paper under a dark page while it renders (the site's `.page.dark` background). */
+    val darkPaper: Color = Color(0xFF0F1214),
 )
 
 /** Screen pixels a mouse wheel's notch scrolls (the reference's step). */
@@ -245,6 +253,8 @@ fun PageCanvas(
         Canvas(Modifier.fillMaxSize()) {
             // read the image version so arrivals redraw
             images.version
+            look.smartDark?.version
+            look.smartDark?.forced?.size
             drawRect(look.background)
             drawPages(state, images, generation, look, maxScale * 4f)
             overlay()
@@ -279,26 +289,54 @@ private fun DrawScope.drawPages(state: ViewerState, images: PageImages, gen: Lon
         val r = state.pageRectOnScreen(i)
         // a thin shadow line around the paper, as a printed page on a grey desk
         drawRect(look.pageShadow, topLeft = Offset(r.left - 1f, r.top - 1f), size = Size(r.width + 2f, r.height + 2f))
-        drawRect(if (look.invert) Color.Black else Color.White, topLeft = r.topLeft, size = r.size)
         val base = images.get(ImageKey(i, gen, state.baseLevel())) ?: images.get(ImageKey(i, gen, 0)) ?: images.latestBase(i)
-        if (base != null) drawImageIn(base, r, look.invert)
-        if (level > 0) {
-            val s = state.levelScale(i, level, maxScale)
-            val k = state.pixelsPerPoint(i) / s
-            // every tile of this page at this level that is ready
-            val page = state.pages[i]
-            val cols = (kotlin.math.ceil(page.width * s).toInt() + ViewerState.TILE - 1) / ViewerState.TILE
-            val rows = (kotlin.math.ceil(page.height * s).toInt() + ViewerState.TILE - 1) / ViewerState.TILE
-            val vx0 = ((0f - r.left) / k).coerceAtLeast(0f).toInt() / ViewerState.TILE
-            val vy0 = ((0f - r.top) / k).coerceAtLeast(0f).toInt() / ViewerState.TILE
-            val vx1 = ((size.width - r.left) / k).toInt() / ViewerState.TILE
-            val vy1 = ((size.height - r.top) / k).toInt() / ViewerState.TILE
-            for (ty in vy0..minOf(vy1, rows - 1)) for (tx in vx0..minOf(vx1, cols - 1)) {
-                val t = images.get(ImageKey(i, gen, level, ty * cols + tx)) ?: continue
-                val dst = Rect(r.left + t.x * k, r.top + t.y * k, r.left + (t.x + t.bitmap.width) * k, r.top + (t.y + t.bitmap.height) * k)
-                drawImageIn(t, dst, look.invert)
+        val smart = look.smartDark
+        if (smart == null) {
+            drawRect(if (look.invert) Color.Black else Color.White, topLeft = r.topLeft, size = r.size)
+            drawPageLayers(state, images, gen, i, r, base, level, maxScale, if (look.invert) invertFilter else null)
+            continue
+        }
+        val dark = smart.isDark(i, gen, look.invert, base?.bitmap)
+        drawRect(if (dark) look.darkPaper else Color.White, topLeft = r.topLeft, size = r.size)
+        if (!dark) {
+            drawPageLayers(state, images, gen, i, r, base, level, maxScale, null)
+            continue
+        }
+        drawPageLayers(state, images, gen, i, r, base, level, maxScale, SmartDark.filter)
+        // the pictures again, in their own colours, over the inverted page
+        val page = state.pages[i]
+        val k = state.pixelsPerPoint(i)
+        smart.pictures(i, gen, page.width, page.height)?.forEach { b ->
+            val box = Rect(r.left + b.left * k, r.top + b.top * k, r.left + b.right * k, r.top + b.bottom * k)
+            if (box.right < 0f || box.bottom < 0f || box.left > size.width || box.top > size.height) return@forEach
+            clipRect(box.left, box.top, box.right, box.bottom) {
+                drawPageLayers(state, images, gen, i, r, base, level, maxScale, null)
             }
         }
+    }
+}
+
+/** One page's pixels into [r]: its whole-page image, then the tiles of the zoom [level] that are ready. */
+private fun DrawScope.drawPageLayers(
+    state: ViewerState, images: PageImages, gen: Long, i: Int, r: Rect, base: PageImage?, level: Int, maxScale: Float,
+    filter: androidx.compose.ui.graphics.ColorFilter?,
+) {
+    if (base != null) drawImageIn(base, r, filter)
+    if (level <= 0) return
+    val s = state.levelScale(i, level, maxScale)
+    val k = state.pixelsPerPoint(i) / s
+    // every tile of this page at this level that is ready
+    val page = state.pages[i]
+    val cols = (kotlin.math.ceil(page.width * s).toInt() + ViewerState.TILE - 1) / ViewerState.TILE
+    val rows = (kotlin.math.ceil(page.height * s).toInt() + ViewerState.TILE - 1) / ViewerState.TILE
+    val vx0 = ((0f - r.left) / k).coerceAtLeast(0f).toInt() / ViewerState.TILE
+    val vy0 = ((0f - r.top) / k).coerceAtLeast(0f).toInt() / ViewerState.TILE
+    val vx1 = ((size.width - r.left) / k).toInt() / ViewerState.TILE
+    val vy1 = ((size.height - r.top) / k).toInt() / ViewerState.TILE
+    for (ty in vy0..minOf(vy1, rows - 1)) for (tx in vx0..minOf(vx1, cols - 1)) {
+        val t = images.get(ImageKey(i, gen, level, ty * cols + tx)) ?: continue
+        val dst = Rect(r.left + t.x * k, r.top + t.y * k, r.left + (t.x + t.bitmap.width) * k, r.top + (t.y + t.bitmap.height) * k)
+        drawImageIn(t, dst, filter)
     }
 }
 
@@ -315,7 +353,7 @@ private val invertFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(
     ),
 )
 
-private fun DrawScope.drawImageIn(img: PageImage, dst: Rect, invert: Boolean) {
+private fun DrawScope.drawImageIn(img: PageImage, dst: Rect, filter: androidx.compose.ui.graphics.ColorFilter?) {
     val l = dst.left.roundToInt()
     val t = dst.top.roundToInt()
     drawImage(
@@ -325,7 +363,7 @@ private fun DrawScope.drawImageIn(img: PageImage, dst: Rect, invert: Boolean) {
         dstOffset = IntOffset(l, t),
         dstSize = IntSize((dst.right.roundToInt() - l).coerceAtLeast(1), (dst.bottom.roundToInt() - t).coerceAtLeast(1)),
         filterQuality = FilterQuality.Medium,
-        colorFilter = if (invert) invertFilter else null,
+        colorFilter = filter,
     )
 }
 
