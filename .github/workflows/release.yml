@@ -99,11 +99,6 @@ jobs:
             cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/dist/DocCraft-$VERSION$suffix.apk"
           done
 
-      # the JVM unit tests (geometry, conversion names, …), against the library just built
-      - name: Unit tests
-        working-directory: apps/pdfcraft-android/android
-        run: ./gradlew testReleaseUnitTest -Ppdfcraft.abis=arm64-v8a "-Ppdfcraft.version=${{ steps.v.outputs.version }}" --no-daemon
-
       - name: APK
         run: |
           apksigner="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)apksigner"
@@ -125,6 +120,12 @@ jobs:
           name: release-apk
           path: dist/*
           if-no-files-found: error
+
+      # the JVM unit tests (geometry, conversion names, …); after the upload, so a failing test
+      # still leaves the APKs to look at (AGP runs unit tests on the debug build only)
+      - name: Unit tests
+        working-directory: apps/pdfcraft-android/android
+        run: ./gradlew testDebugUnitTest -Ppdfcraft.abis=arm64-v8a "-Ppdfcraft.version=${{ steps.v.outputs.version }}" --no-daemon
 
       - name: Remove the release key
         if: always()
