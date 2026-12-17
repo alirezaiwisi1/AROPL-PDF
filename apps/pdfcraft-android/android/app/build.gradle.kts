@@ -317,10 +317,6 @@ androidComponents {
                 "fonts/Inter-Regular.ttf" to "font/inter_regular.ttf",
                 "fonts/Inter-Medium.ttf" to "font/inter_medium.ttf",
                 "fonts/Inter-SemiBold.ttf" to "font/inter_semibold.ttf",
-                // the reader bar's face, as the Persian-AROPL website reader uses
-                "fonts/Vazirmatn-Regular.ttf" to "font/vazirmatn_regular.ttf",
-                "fonts/Vazirmatn-Medium.ttf" to "font/vazirmatn_medium.ttf",
-                "fonts/Vazirmatn-Bold.ttf" to "font/vazirmatn_bold.ttf",
             )
             files.from(map.keys.map { File(assetsDir, it) })
             targets.set(map.mapKeys { (k, _) -> k.substringAfterLast('/') })
@@ -332,7 +328,6 @@ androidComponents {
                 File(assetsDir, "fonts/OFL-Inter.txt") to "licences/OFL-Inter.txt",
                 File(assetsDir, "icons/LICENSE-lucide.txt") to "licences/LICENSE-lucide.txt",
                 File(assetsDir, "fonts/OFL-DancingScript.txt") to "licences/OFL-DancingScript.txt",
-                File(assetsDir, "fonts/OFL-Vazirmatn.txt") to "licences/OFL-Vazirmatn.txt",
                 File(cargoWorkspaceDir, "vendor/hayro-interpret/assets/LICENSE_FOXIT") to "licences/LICENSE-foxit.txt",
             )
             files.from(map.keys)

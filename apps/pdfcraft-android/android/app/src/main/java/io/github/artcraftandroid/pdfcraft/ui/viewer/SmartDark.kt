@@ -15,7 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * The Persian-AROPL website reader's "smart dark mode", natively: a dark page is the page drawn
+ * The AROPL website reader's "smart dark mode", natively: a dark page is the page drawn
  * through CSS `invert(.86) hue-rotate(180deg)`, with its raster pictures drawn again on top
  * untouched (so photos keep their colours), a page that is already dark (slides) left as it is,
  * and a per-page override (the small ◐ button) that the global switch clears.

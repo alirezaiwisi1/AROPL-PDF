@@ -76,8 +76,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -93,6 +91,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.artcraftandroid.pdfcraft.R
 import io.github.artcraftandroid.pdfcraft.ui.AppViewModel
 import io.github.artcraftandroid.pdfcraft.ui.DarkPdfColors
+import io.github.artcraftandroid.pdfcraft.ui.Inter
 import io.github.artcraftandroid.pdfcraft.ui.LucideIcons
 import io.github.artcraftandroid.pdfcraft.ui.OpenDocument
 import io.github.artcraftandroid.pdfcraft.ui.PdfColors
@@ -100,7 +99,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 
 /*
- * The reader as the Persian-AROPL website's (public/books/read/index.html): its theme tokens, the
+ * The reader as the AROPL website's (public/books/read/index.html): its theme tokens, the
  * floating pill bar (Library, previous, page / total, next | zoom out, zoom in | smart dark mode)
  * that hides 3 s after the last touch and comes back with a tap, the pages in one column on the
  * site's near-black, and the orientation rule (landscape while reading is locked again on return,
@@ -153,13 +152,6 @@ object SiteReader {
     /** Zoom buttons and +/− keys step by 1.2, as the site's `zoom(1.2)`. */
     const val ZOOM_STEP = 1.2f
 }
-
-/** Vazirmatn (OFL, assets/fonts), the site's `--font`. */
-val Vazirmatn = FontFamily(
-    Font(R.font.vazirmatn_regular, FontWeight.Normal),
-    Font(R.font.vazirmatn_medium, FontWeight.Medium),
-    Font(R.font.vazirmatn_bold, FontWeight.Bold),
-)
 
 /** The app's colours inside the reader: the site's dark tokens, so sheets and menus over it match. */
 val SiteReaderPdfColors: PdfColors = DarkPdfColors.copy(
@@ -334,7 +326,7 @@ private fun Brand(label: String, compact: Boolean, onClick: () -> Unit) {
             .padding(start = if (compact) 6.dp else 12.dp, end = if (compact) 8.dp else 14.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = SiteReader.accent, fontFamily = Vazirmatn, fontWeight = FontWeight.Bold, fontSize = if (compact) 14.7.sp else 16.sp, maxLines = 1)
+        Text(label, color = SiteReader.accent, fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = if (compact) 14.7.sp else 16.sp, maxLines = 1)
     }
 }
 
@@ -372,7 +364,7 @@ private fun PageField(page: Int, pageCount: Int, compact: Boolean, onGoTo: (Int)
     // follows the reading while not being typed in
     LaunchedEffect(page, focused) { if (!focused) value = TextFieldValue(page.toString()) }
     val size = if (compact) 14.4.sp else 15.2.sp
-    val style = TextStyle(color = SiteReader.grey, fontFamily = Vazirmatn, fontWeight = FontWeight.Normal, fontSize = size, textAlign = TextAlign.End)
+    val style = TextStyle(color = SiteReader.grey, fontFamily = Inter, fontWeight = FontWeight.Normal, fontSize = size, textAlign = TextAlign.End)
     val description = stringResource(R.string.reader_page_number)
     fun commit() {
         value.text.trim().toIntOrNull()?.let { onGoTo(it) }
