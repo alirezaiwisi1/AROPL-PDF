@@ -667,6 +667,8 @@
     <string name="sheet_add_star">Add a star</string>
     <string name="sheet_remove_star">Remove the star</string>
     <string name="sheet_view_settings">View settings</string>
+    <string name="sheet_dark_mode">Dark mode</string>
+    <string name="sheet_dark_page">Page %1$d dark</string>
     <string name="sheet_pages">Pages</string>
     <string name="sheet_attachments">Attachments</string>
     <string name="sheet_bookmarks_contents">Bookmarks &amp; Table of Contents</string>
@@ -719,7 +721,6 @@
     <string name="props_allowed">Allowed</string>
     <string name="props_not_allowed">Not allowed</string>
     <string name="sheet_reading_mode">Reading Mode</string>
-    <string name="sheet_night_mode">Night Mode</string>
 
     <!-- Viewer sheets: Bookmarks & Table of Contents -->
     <!-- Translator note: the tab with the document's table of contents -->

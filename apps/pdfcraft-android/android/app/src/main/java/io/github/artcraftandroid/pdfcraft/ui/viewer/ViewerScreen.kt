@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package io.github.artcraftandroid.pdfcraft.ui.viewer
 
 import android.app.Activity
@@ -16,11 +18,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -36,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.magnifier
@@ -92,23 +96,25 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
 
     // The system bars go with the viewer's bars.
     val statusBar = vm.statusBarInDocuments
-    DisposableEffect(ctl.barsVisible, statusBar, c.dark) {
-        val window = (context as? Activity)?.window
-        if (window != null) {
-            val insets = WindowCompat.getInsetsController(window, view)
-            insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            // the status bar stays hidden in the viewer (a black band where the camera is), as the
-            // reference's, unless Extra Features shows it with the bars; the navigation bar comes and
-            // goes with the viewer's bars
-            if (statusBar && ctl.barsVisible) insets.show(WindowInsetsCompat.Type.statusBars()) else insets.hide(WindowInsetsCompat.Type.statusBars())
-            if (ctl.barsVisible) insets.show(WindowInsetsCompat.Type.navigationBars()) else insets.hide(WindowInsetsCompat.Type.navigationBars())
-            // light status icons on the black band, as the reference has in both themes; shown, they
-            // sit on the top bar's colour
-            insets.isAppearanceLightStatusBars = statusBar && !c.dark
-            insets.isAppearanceLightNavigationBars = !c.dark
-        }
+    LaunchedEffect(ctl.barsVisible, statusBar, c.dark) {
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        val insets = WindowCompat.getInsetsController(window, view)
+        insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        // the status bar stays hidden in the viewer (a black band where the camera is), as the
+        // reference's, unless Extra Features shows it with the bars; the navigation bar comes and
+        // goes with the viewer's bars
+        if (statusBar && ctl.barsVisible) insets.show(WindowInsetsCompat.Type.statusBars()) else insets.hide(WindowInsetsCompat.Type.statusBars())
+        if (ctl.barsVisible) insets.show(WindowInsetsCompat.Type.navigationBars()) else insets.hide(WindowInsetsCompat.Type.navigationBars())
+        // light status icons on the black band, as the reference has in both themes; shown, they
+        // sit on the top bar's colour
+        insets.isAppearanceLightStatusBars = statusBar && !c.dark
+        insets.isAppearanceLightNavigationBars = !c.dark
+    }
+    // Leaving the viewer gives the system bars back. Only then: restoring them on every toggle
+    // (before the effect above hid them again) flashed the status bar in on each tap.
+    DisposableEffect(Unit) {
         onDispose {
-            if (window != null) WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.systemBars())
+            (context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, view).show(WindowInsetsCompat.Type.systemBars()) }
         }
     }
 
@@ -119,8 +125,11 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
     val barSides = if (statusBar) Modifier.background(c.surface).then(cutoutSides) else Modifier
 
     // The page area starts under the top bar while it shows, and leaves room for the bottom bar.
-    val statusPx = maxOf(WindowInsets.statusBars.getTop(density), WindowInsets.displayCutout.getTop(density)).toFloat()
-    val navPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+    // Sized by the system bars as they are when shown: they slide in and out with the viewer's
+    // bars, and following them frame by frame moved the bars and pages while they animated.
+    val statusInsets = if (statusBar) WindowInsets.statusBarsIgnoringVisibility else WindowInsets.statusBars
+    val statusPx = maxOf(statusInsets.getTop(density), WindowInsets.displayCutout.getTop(density)).toFloat()
+    val navPx = WindowInsets.navigationBarsIgnoringVisibility.getBottom(density).toFloat()
     val topPx = with(density) { TopBarHeight.toPx() }
     // the quick toolbar grows with a large font setting: the page area leaves room for that too
     var quickExtraPx by remember { mutableIntStateOf(0) }
@@ -179,7 +188,19 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
     val desktop = remember(config) { isDesktop(context, config) }
     val zoomButtons = remember(doc) { ZoomButtonsState(scope) }
     LaunchedEffect(ctl.barsVisible) { if (!ctl.barsVisible) zoomButtons.hide() }
-    val canvasLook = CanvasLook(background = c.desk, pageShadow = c.pageEdge, invert = ctl.nightMode)
+    val canvasLook = CanvasLook(background = c.desk, pageShadow = c.pageEdge, veil = ctl.veil)
+    // Veil keeps the pictures of the pages in view in colour: their boxes, once per page and edit
+    LaunchedEffect(doc) {
+        val veil = ctl.veil
+        snapshotFlow { Triple(doc.info.generation.toLong(), doc.viewer.visiblePages(), veil.on || veil.forced.isNotEmpty()) }
+            .collectLatest { (gen, pages, wanted) ->
+                if (veil.boxesGen != gen) {
+                    veil.boxes.clear()
+                    veil.boxesGen = gen
+                }
+                if (wanted) for (p in pages) if (p !in veil.boxes) veil.boxes[p] = vm.veilBoxes(doc, p)
+            }
+    }
 
     BackHandler(enabled = ctl.searching || ctl.tool != ViewerTool.None || selection.selection != null) {
         when {
@@ -251,7 +272,7 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
             },
             overlay = {
                 if (ctl.tool == ViewerTool.None || ctl.tool == ViewerTool.FillSign) drawFieldTints(doc)
-                if (!doc.info.commentsHidden) drawNotes(doc, ctl.nightMode, vm.selectedComment?.takeIf { it.first === doc }?.second)
+                if (!doc.info.commentsHidden) drawNotes(doc, ctl.veil.on, vm.selectedComment?.takeIf { it.first === doc }?.second)
                 vm.selectedComment?.takeIf { it.first === doc }?.second?.let { drawCommentSelection(doc, it) }
                 vm.readAloud?.let { drawReadAloud(doc, it) }
                 drawSearchHits(doc)
@@ -429,7 +450,7 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
                 }
             }
             // the navigation bar's band stays solid while the bars show (also while searching)
-            if (ctl.barsVisible) Box(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars).background(c.navBand))
+            if (ctl.barsVisible) Box(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBarsIgnoringVisibility).background(c.navBand))
         }
 
         // The active tool's sheets, over everything.

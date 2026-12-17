@@ -67,7 +67,7 @@
 </tr>
 <tr>
 <td align="center"><sub>Reading Mode: text reflowed to the screen</sub></td>
-<td align="center"><sub>Night Mode, from View settings</sub></td>
+<td align="center"><sub>Dark mode (Veil), from More: pictures keep their colours</sub></td>
 </tr>
 </table>
 
@@ -205,7 +205,7 @@ PdfCraft for Android is in beta.
 | Area | Status |
 |---|---|
 | Open PDFs from files, other apps and Recent; Starred, On device, Files and Search | ✅ |
-| Reading: continuous and single page, two pages (with or without a cover page), Reading Mode, Night Mode, E-ink mode, find, text selection, links, bookmarks and contents, attachments | ✅ |
+| Reading: continuous and single page, two pages (with or without a cover page), Reading Mode, dark mode (Veil: pictures keep their colours, per-page switch), E-ink mode, find, text selection, links, bookmarks and contents, attachments | ✅ |
 | Read aloud with the phone's voice, the words marked as they're read, and a full player | ✅ |
 | Comments: notes, voice comments, highlight, underline, strikethrough, drawing (snap to shape) and an eraser, text; the Comment List and threads; with a stylus, fingers scroll | ✅ |
 | Forms, and Fill & Sign: text, marks and a drawn or imported signature; form JavaScript (calculations, field checks, buttons) | ✅ |

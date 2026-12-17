@@ -6,7 +6,7 @@ server and the web build, and like the CLI it drives the engine through the auto
 (`page_rotate`, `comment_add`, `form_fill`…) and render requests. Nothing of the egui UI is used.
 
 Status: beta. You can open PDFs from anywhere (files, other apps, Recent), read them (continuous
-or single page, Reading Mode, Night Mode, find, text selection, links, bookmarks and the table of
+or single page, Reading Mode, dark mode (Veil), find, text selection, links, bookmarks and the table of
 contents, attachments, Read Aloud), comment (notes, voice comments, highlight, underline,
 strikethrough, drawing with snap to shape, text), fill forms (fields, or Fill & Sign with text,
 marks and a drawn or imported signature), edit text and add text and images, organize pages, and

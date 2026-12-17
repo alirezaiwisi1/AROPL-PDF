@@ -24,8 +24,11 @@ data class ImageKey(val page: Int, val gen: Long, val level: Int, val tile: Int 
     val isBase get() = tile < 0
 }
 
-/** A rendered image and where it goes: a page, or a tile's rectangle in device pixels at its scale. */
-class PageImage(val key: ImageKey, val bitmap: ImageBitmap, val scale: Float, val x: Int, val y: Int) {
+/**
+ * A rendered image and where it goes: a page, or a tile's rectangle in device pixels at its scale.
+ * [nativeDark]: a whole page whose pixels are dark already (Veil leaves it as it is).
+ */
+class PageImage(val key: ImageKey, val bitmap: ImageBitmap, val scale: Float, val x: Int, val y: Int, val nativeDark: Boolean = false) {
     val bytes: Int get() = bitmap.width * bitmap.height * 4
 }
 
@@ -63,7 +66,8 @@ class PageImages(
     private val job = SupervisorJob(scope.coroutineContext[Job])
 
     init {
-        repeat(workers) { scope.launch(job) { work() } }
+        val workScope = CoroutineScope(scope.coroutineContext + job)
+        repeat(workers) { workScope.launch { work() } }
     }
 
     /** Stop the workers and drop the images (the document closed). */
@@ -120,7 +124,8 @@ class PageImages(
             val image = try {
                 withContext(engine.renders) {
                     val img = engine.session.renderPage(doc, r.key.page.toUInt(), r.scale, r.tile)
-                    PageImage(r.key, img.toBitmap().asImageBitmap(), r.scale, r.tile?.x?.toInt() ?: 0, r.tile?.y?.toInt() ?: 0)
+                    val dark = r.tile == null && meanLuminance(img.rgba, img.width.toInt(), img.height.toInt()) < NATIVE_DARK
+                    PageImage(r.key, img.toBitmap().asImageBitmap(), r.scale, r.tile?.x?.toInt() ?: 0, r.tile?.y?.toInt() ?: 0, dark)
                 }
             } catch (e: Exception) {
                 Log.w("PdfCraft", "render of ${r.key} failed: ${e.message}")

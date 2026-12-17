@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -53,7 +52,7 @@ import kotlinx.coroutines.isActive
 @Composable
 fun ReadingModeContent(vm: AppViewModel, doc: OpenDocument, top: Dp, bottom: Dp, onTap: () -> Unit) {
     val c = pdfColors
-    val night = doc.controller.nightMode
+    val night = doc.controller.veil.on
     val paper = if (night) Color(0xFF1E1E1E) else Color.White
     val ink = if (night) Color(0xFFE6E6E6) else Color(0xFF1B1B1B)
     // a file reopened in Reading Mode has its page pending (the page canvas never lays out here)
@@ -107,9 +106,13 @@ fun ReadingModeContent(vm: AppViewModel, doc: OpenDocument, top: Dp, bottom: Dp,
                     }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures(
+                    detectQuickTaps(
                         onTap = { onTap() },
-                        onDoubleTap = { size = if (size * 4f / 3f > 40f) 13f else size * 4f / 3f },
+                        // the first tap toggled the bars: put them back
+                        onDoubleTap = {
+                            onTap()
+                            size = if (size * 4f / 3f > 40f) 13f else size * 4f / 3f
+                        },
                     )
                 },
             contentPadding = PaddingValues(top = top, bottom = bottom),

@@ -510,7 +510,6 @@
     <string name="props_allowed">مسموح</string>
     <string name="props_not_allowed">غير مسموح</string>
     <string name="sheet_reading_mode">وضع القراءة</string>
-    <string name="sheet_night_mode">الوضع الليلي</string>
     <string name="sheet_tab_contents">الفهرس</string>
     <string name="sheet_tab_bookmarks">الإشارات المرجعية</string>
     <string name="sheet_no_contents">لا يحتوي هذا المستند على فهرس.</string>

@@ -232,7 +232,10 @@ abstract class OcrModels : DefaultTask() {
 
 android {
     namespace = "io.github.artcraftandroid.pdfcraft"
-    compileSdk = 37
+    // 37.1: Compose 1.13 (BOM 2026.12.00) compiles only against it
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     ndkVersion = "29.0.14206865"
 
     defaultConfig {

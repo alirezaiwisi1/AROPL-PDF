@@ -715,7 +715,6 @@
     <string name="props_allowed">Permitido</string>
     <string name="props_not_allowed">No permitido</string>
     <string name="sheet_reading_mode">Modo lectura</string>
-    <string name="sheet_night_mode">Modo nocturno</string>
 
     <!-- Viewer sheets: Bookmarks & Table of Contents -->
     <!-- Translator note: the tab with the document's table of contents -->
