@@ -101,8 +101,9 @@ fun PageCanvas(
     val scope = rememberCoroutineScope()
     state.gap = with(density) { gap.toPx() }
     state.margin = with(density) { margin.toPx() }
-    // device pixels per point beyond which a whole page isn't worth more pixels (tiles take over)
-    val maxScale = with(density) { 4.dp.toPx() }
+    // device pixels per point no render goes past (deep zoom stretches the last tiles); requests
+    // and drawing must use the same cap, or tiles are looked up at one scale and placed at another
+    val maxScale = with(density) { 16.dp.toPx() }
     val flinger = remember { arrayOfNulls<Job>(1) }
     val mouseSelect by rememberUpdatedState(onMouseSelect)
     val mouseHover by rememberUpdatedState(onMouseHover)
@@ -111,7 +112,7 @@ fun PageCanvas(
     // keep the renderers working on what is in view
     LaunchedEffect(state, images, generation) {
         snapshotFlow { Triple(state.zoom, state.scrollX to state.scrollY, state.layout) }.collect {
-            images.want(state.requests(generation, maxScale * 4f))
+            images.want(state.requests(generation, maxScale))
         }
     }
 
@@ -291,7 +292,7 @@ private fun DrawScope.drawPages(state: ViewerState, images: PageImages, gen: Lon
             veil.boxes[i]?.map { b -> Rect(r.left + b[0] * k, r.top + b[1] * k, r.left + b[2] * k, r.top + b[3] * k) }.orEmpty()
         } else emptyList()
         drawRect(if (dark) Veil.Paper else Color.White, topLeft = r.topLeft, size = r.size)
-        if (base != null) drawImageIn(base, r, dark, kept)
+        if (base != null) drawImageIn(base, baseRect(base, r, state.pixelsPerPoint(i)), dark, kept)
         if (level > 0) {
             val s = state.levelScale(i, level, maxScale)
             val k = state.pixelsPerPoint(i) / s
@@ -310,6 +311,20 @@ private fun DrawScope.drawPages(state: ViewerState, images: PageImages, gen: Lon
             }
         }
     }
+}
+
+/**
+ * Where whole-page [img] goes on [page] (its rectangle on screen) at [pixelsPerPoint]: sized from
+ * its own pixels, so a render at the screen's scale is drawn 1:1 rather than stretched by the
+ * pixel the page's size rounds to (a resample that blurs all its text); [page] itself for a
+ * stand-in whose page has since changed shape.
+ */
+internal fun baseRect(img: PageImage, page: Rect, pixelsPerPoint: Float): Rect {
+    val k = pixelsPerPoint / img.scale
+    val w = img.bitmap.width * k
+    val h = img.bitmap.height * k
+    val slack = 2f * maxOf(1f, k)
+    return if (abs(w - page.width) <= slack && abs(h - page.height) <= slack) Rect(page.left, page.top, page.left + w, page.top + h) else page
 }
 
 /** [img] in [dst]: through Veil's filter when [dark], with the [kept] boxes (screen) drawn again in colour over it. */

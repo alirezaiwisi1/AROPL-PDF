@@ -26,6 +26,7 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.platform.compositionContext
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
+import io.github.artcraftandroid.pdfcraft.engine.Convertible
 import io.github.artcraftandroid.pdfcraft.ui.AppMotion
 import io.github.artcraftandroid.pdfcraft.ui.AppRoot
 import io.github.artcraftandroid.pdfcraft.ui.AppViewModel
@@ -96,7 +97,9 @@ class MainActivity : ComponentActivity() {
                     when (kind) {
                         FilePickKind.Combine -> pickMany.launch(arrayOf("application/pdf", "image/*", "text/plain") + OFFICE_TYPES)
                         FilePickKind.Create -> pickMany.launch(arrayOf("image/*", "text/plain", "application/pdf") + OFFICE_TYPES)
-                        FilePickKind.Insert, FilePickKind.Open -> pickOne.launch(arrayOf("application/pdf"))
+                        FilePickKind.Insert -> pickOne.launch(arrayOf("application/pdf"))
+                        // images, text and Office files open converted to PDF
+                        FilePickKind.Open -> pickOne.launch(arrayOf("application/pdf") + Convertible.TYPES)
                         // .p12 / .pfx: providers type them as PKCS #12, or not at all
                         FilePickKind.DigitalId -> pickOne.launch(arrayOf("application/x-pkcs12", "application/pkcs12", "application/octet-stream"))
                     }
@@ -169,7 +172,7 @@ class MainActivity : ComponentActivity() {
         openFromIntent(intent)
     }
 
-    /** A PDF another app opens with PdfCraft, or shares to it, opens in the viewer. */
+    /** A document another app opens with DocCraft, or shares to it, opens in the viewer (converted to PDF if it isn't one). */
     private fun openFromIntent(intent: Intent?) {
         val uri: Uri? = when (intent?.action) {
             Intent.ACTION_VIEW -> intent.data

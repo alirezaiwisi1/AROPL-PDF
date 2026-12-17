@@ -1,0 +1,4 @@
+* PdfCraft is now DocCraft, with a new icon, and installs beside PdfCraft
+* Opens images, plain text, Markdown, Word, Excel, PowerPoint and RTF files (converted to PDF)
+* Sharper text at fit-width and zoomed out
+* Dark mode (Veil) keeps pictures in colour

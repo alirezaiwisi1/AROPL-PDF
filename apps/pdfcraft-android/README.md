@@ -1,11 +1,12 @@
-# PdfCraft for Android
+# DocCraft (PdfCraft for Android)
 
-PdfCraft on phones: the engine (`crates/engine` and everything below it) as a native library, with
+DocCraft, a fork of PdfCraft for Android, is PdfCraft on phones: the engine (`crates/engine` and everything below it) as a native library, with
 a touch UI written in Jetpack Compose. It is one more frontend next to the desktop app, the CLI/MCP
 server and the web build, and like the CLI it drives the engine through the automation tools
 (`page_rotate`, `comment_add`, `form_fill`…) and render requests. Nothing of the egui UI is used.
 
-Status: beta. You can open PDFs from anywhere (files, other apps, Recent), read them (continuous
+Status: beta. You can open PDFs from anywhere (files, other apps, Recent), and images, plain text,
+Markdown, Word, Excel, PowerPoint and RTF files, which open converted to PDF (Create PDF's converter), read them (continuous
 or single page, Reading Mode, dark mode (Veil), find, text selection, links, bookmarks and the table of
 contents, attachments, Read Aloud), comment (notes, voice comments, highlight, underline,
 strikethrough, drawing with snap to shape, text), fill forms (fields, or Fill & Sign with text,
@@ -15,8 +16,9 @@ crop, export to Word, RTF, Excel, PowerPoint or images, scan, recognize text). T
 can be customised. Changes are saved as you go, back into the file you opened.
 
 The screens follow the reference phone app's layout and behaviour. The icons are Lucide (ISC,
-`assets/icons`, turned into Compose path data at build time); the font is Inter; the name and the
-words are PdfCraft's own.
+`assets/icons`, turned into Compose path data at build time); the font is Inter; the words are
+PdfCraft's own; the app's name is DocCraft (application id `io.github.alirezaiwisi1.doccraft`, so it
+installs beside PdfCraft; the Kotlin package and the crates keep their `pdfcraft` names).
 
 ## Layout
 
@@ -94,7 +96,7 @@ only what changed. Gradle finds `cargo` in `~/.cargo/bin` (or `$CARGO`).
 - AndroidX, Jetpack Compose, ExifInterface and kotlinx.coroutines (Apache-2.0).
 - Lucide icons (ISC), Inter (OFL-1.1) and the ocrs text-recognition models (CC-BY-SA-4.0), all
   listed in `ATTRIBUTION.toml`; the app's About ▸ Open-source licences shows them.
-- The launcher icon is PdfCraft's own (`assets/app-icon/hicolor/512x512`), copied in at build time.
+- The launcher icon is DocCraft's own (`res/mipmap-*`: legacy, round and adaptive; source `assets/app-icon/doccraft-512.png`).
 
 No Adobe code, icon, image, font or string is in the app.
 

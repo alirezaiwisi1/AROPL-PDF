@@ -120,7 +120,7 @@ abstract class UniffiBindgen : DefaultTask() {
 
 /**
  * Files from PdfCraft's `assets/` (and `vendor/`) the app ships, copied at build time rather than
- * duplicated: its app icon, its UI font Inter (OFL), and the licences of what the library bundles
+ * duplicated: its UI font Inter (OFL), and the licences of what the library bundles
  * (fonts, icons). [targets] maps each file name to its path in the generated resource (or asset)
  * folder.
  */
@@ -239,7 +239,8 @@ android {
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        applicationId = "io.github.artcraftandroid.pdfcraft"
+        // DocCraft installs beside PdfCraft: its own id (the Kotlin package, the namespace, stays)
+        applicationId = "io.github.alirezaiwisi1.doccraft"
         minSdk = minApi
         targetSdk = 36
         versionCode = appVersionCode
@@ -316,7 +317,6 @@ androidComponents {
         val assetsDir = File(cargoWorkspaceDir, "assets")
         val res = tasks.register<PdfcraftAssets>("pdfcraftResources$name") {
             val map = mapOf(
-                "app-icon/hicolor/512x512/apps/ai.storyteller.pdfcraft.png" to "drawable-nodpi/ic_launcher_tile.png",
                 "fonts/Inter-Regular.ttf" to "font/inter_regular.ttf",
                 "fonts/Inter-Medium.ttf" to "font/inter_medium.ttf",
                 "fonts/Inter-SemiBold.ttf" to "font/inter_semibold.ttf",

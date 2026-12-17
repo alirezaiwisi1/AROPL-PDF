@@ -40,6 +40,7 @@ import io.github.artcraftandroid.pdfcraft.R
 import io.github.artcraftandroid.pdfcraft.plural
 import io.github.artcraftandroid.pdfcraft.text
 import io.github.artcraftandroid.pdfcraft.core.MobileException
+import io.github.artcraftandroid.pdfcraft.engine.Convertible
 import io.github.artcraftandroid.pdfcraft.engine.DocumentFiles
 import io.github.artcraftandroid.pdfcraft.engine.Engine
 import io.github.artcraftandroid.pdfcraft.engine.RecentFile
@@ -157,11 +158,14 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             val eng = engine ?: application.engine.await().getOrNull() ?: run { tell(engineProblem ?: text(R.string.msg_engine_not_started)); return@launch }
             opening = true
             try {
-                val file = withContext(Dispatchers.IO) {
+                val pdf = withContext(Dispatchers.IO) {
                     files.keepAccess(uri)
-                    files.workingCopy(uri)
+                    isPdf(uri)
                 }
-                openFile(eng, uri, file, password)
+                // an image, text or Office file opens as the PDF Create PDF's converter makes of it
+                val target = if (pdf) uri else convertToPdf(eng, uri).also { if (fromOtherApp) otherAppUri = it }
+                val file = withContext(Dispatchers.IO) { files.workingCopy(target) }
+                openFile(eng, target, file, password)
             } catch (e: java.io.FileNotFoundException) {
                 // Moved or deleted since it was opened, or a link a file manager lent that a
                 // restart ended (#50; its provider no longer finds it): PdfCraft's own copy opens
@@ -2144,6 +2148,56 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             out.outputStream().use { input.copyTo(it) }
         }
         return out
+    }
+
+    /** Whether [uri] is a PDF, by its first bytes. */
+    private fun isPdf(uri: Uri): Boolean {
+        val head = ByteArray(1024)
+        val n = getApplication<Application>().contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { text(R.string.common_file_unreadable) }
+            var n = 0
+            while (n < head.size) {
+                val r = input.read(head, n, head.size - n)
+                if (r < 0) break
+                n += r
+            }
+            n
+        }
+        return Convertible.isPdf(head.copyOf(n))
+    }
+
+    /**
+     * Non-PDF [uri] (an image, text, an Office file) as a PDF in the cache, made by Create PDF's
+     * converter; one file per source, made again at each open. Images the engine can't embed are
+     * decoded by Android (upright) and handed over as PNG (with transparency) or JPEG.
+     */
+    private suspend fun convertToPdf(eng: Engine, uri: Uri): Uri {
+        val app = getApplication<Application>()
+        val name = withContext(Dispatchers.IO) { files.displayNameRaw(uri) }
+        val mime = app.contentResolver.getType(uri)?.takeIf { it != "application/octet-stream" }
+            ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+        val src = withContext(Dispatchers.IO) {
+            val picked = copyIn(uri)
+            val named = File(picked.parentFile, Convertible.sourceName(picked.name, mime))
+            if (named != picked) picked.renameTo(named)
+            if (!Convertible.needsReencoding(mime)) return@withContext named
+            val bmp = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(named)) { d, _, _ ->
+                d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            val alpha = bmp.hasAlpha()
+            File(named.parentFile, named.nameWithoutExtension + if (alpha) ".png" else ".jpg").also { out ->
+                out.outputStream().use { bmp.compress(if (alpha) android.graphics.Bitmap.CompressFormat.PNG else android.graphics.Bitmap.CompressFormat.JPEG, 92, it) }
+                bmp.recycle()
+            }
+        }
+        val out = File(app.cacheDir, "converted/${Integer.toHexString(uri.toString().hashCode())}/" + DocumentFiles.safeName(name.substringBeforeLast('.')))
+        try {
+            withContext(Dispatchers.IO) { out.parentFile?.mkdirs() }
+            eng.tool("doc_create_multiple", mapOf("paths" to listOf(src.absolutePath), "out" to out.absolutePath, "mode" to "combine"))
+        } finally {
+            withContext(Dispatchers.IO) { src.parentFile?.deleteRecursively() }
+        }
+        return Uri.fromFile(out)
     }
 
     /** Run [block] with the busy dialog showing [message]; failures are told in a snackbar. */

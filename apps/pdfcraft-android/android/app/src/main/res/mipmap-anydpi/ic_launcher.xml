@@ -1,11 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- PdfCraft's own icon (assets/app-icon/hicolor/512x512, copied in by the build as
-     drawable/ic_launcher_tile): the tile inset to the 72 dp a launcher shows, on its crimson. -->
+<!-- DocCraft's icon (assets/app-icon/doccraft-512.png): the rounded tile (mipmap-*/ic_launcher_foreground)
+     fills the 72 dp a launcher shows of the 108 dp layers, so the page and pen sit about in its
+     safe zone; the background is the tile's own dark edge, so its corners blend under any mask. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
-    <foreground>
-        <inset
-            android:drawable="@drawable/ic_launcher_tile"
-            android:inset="18dp" />
-    </foreground>
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
 </adaptive-icon>

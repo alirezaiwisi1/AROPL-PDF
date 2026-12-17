@@ -123,15 +123,25 @@ class ViewerGeometryTest {
     }
 
     @Test
-    fun zoomedOutPagesRenderAtHalfScale() {
+    fun zoomedOutPagesRenderAtTheScreensOwnPixels() {
         val s = state(List(20) { letter })
         val full = s.requests(1, 100f).first()
         assertEquals(0, full.key.level)
-        s.zoomTo(0.3f, Offset(540f, 700f))
-        val out = s.requests(1, 100f)
-        assertTrue(out.isNotEmpty())
-        assertTrue(out.all { it.key.level == ViewerState.LOWRES_LEVEL && it.tile == null })
-        assertEquals(full.scale * 0.5f, out.first().scale, 0.001f)
+        for (z in listOf(0.95f, 0.8f, 0.6f, 0.45f, 0.3f, 0.25f)) {
+            s.zoomTo(z, Offset(540f, 700f))
+            val out = s.requests(1, 100f)
+            assertTrue(out.isNotEmpty())
+            assertTrue(out.all { it.key.level == s.baseLevel() && it.tile == null })
+            // never fewer pixels than the screen shows (stretched up, blurred), at most a half octave more
+            val k = out.first().scale / (full.scale * s.zoom)
+            assertTrue("zoom $z: $k", k >= 0.999f && k < ViewerState.LEVEL_STEP + 0.001f)
+        }
+        // at fit-width and just past it, whole pages at fit-width's pixels; further in, tiles
+        s.zoomTo(1f, Offset(540f, 700f))
+        assertEquals(0, s.baseLevel())
+        assertEquals(0, s.detailLevel())
+        s.zoomTo(1.1f, Offset(540f, 700f))
+        assertEquals(1, s.detailLevel())
     }
 
     @Test

@@ -1,18 +1,17 @@
 <p align="center">
-  <img src="assets/app-icon/pdfcraft-1024.png" alt="PdfCraft's app icon" width="128">
+  <img src="assets/app-icon/doccraft-512.png" alt="DocCraft's app icon" width="128">
 </p>
 
-<h1 align="center">PdfCraft for Android</h1>
+<h1 align="center">DocCraft</h1>
 
 <p align="center">
-  <b>An Android native open-source PDF reader and editor written in Rust, built on the same engine as the desktop app, <a href="https://github.com/storytold/pdfcraft">PdfCraft</a>, with a Kotlin/Jetpack Compose UI.</b><br>
+  <b>An Android native open-source PDF reader and editor written in Rust, that also opens images, text and Office documents. A fork of <a href="https://github.com/artcraft-android/pdfcraft-android">PdfCraft for Android</a>, built on the same engine as the desktop app, <a href="https://github.com/storytold/pdfcraft">PdfCraft</a>, with a Kotlin/Jetpack Compose UI.</b><br>
   Many credits to the original maintainers, <a href="https://github.com/storytold">storytold</a>.
 </p>
 
 <p align="center">
-  <a href="https://f-droid.org/en/packages/io.github.artcraftandroid.pdfcraft/"><img src="https://fdroid.gitlab.io/artwork/badge/get-it-on.png" alt="Get it on F-Droid" height="60"></a>
-  <a href="https://github.com/artcraft-android/pdfcraft-android/releases"><img src="https://raw.githubusercontent.com/Kunzisoft/Github-badge/main/get-it-on-github.png" alt="Get it on GitHub" height="60"></a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/artcraft-android/pdfcraft-android"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="60"></a>
+  <a href="https://github.com/alirezaiwisi1/AROPL-PDF/releases"><img src="https://raw.githubusercontent.com/Kunzisoft/Github-badge/main/get-it-on-github.png" alt="Get it on GitHub" height="60"></a>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/alirezaiwisi1/AROPL-PDF"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get it on Obtainium" height="60"></a>
   <br><sub>Each release has two APKs: the plain one for most phones, the <code>-armeabi-v7a</code> one for 32-bit ARM phones.</sub>
 </p>
 
@@ -200,7 +199,7 @@
 
 ## Planned features
 
-PdfCraft for Android is in beta.
+DocCraft is in beta.
 
 | Area | Status |
 |---|---|
@@ -219,7 +218,7 @@ PdfCraft for Android is in beta.
 | A mouse and a keyboard: the wheel scrolls and zooms, a drag selects text, shortcuts; zoom buttons on DeX and Chromebooks | ✅ · a tablet layout ⬜ |
 | Extra Features in Preferences, off until you turn them on: the status bar in documents, the number of search results, two pages on phones, Document properties in the menu | ✅ |
 | Translations: all of the app's text is ready to translate ([how](#translating)) | ✅ · Spanish, German, French, Italian, Brazilian Portuguese, Arabic and Slovak ✅ · other languages ⬜ |
-| AI assistant, cloud storage, sharing for review | 🚫 PdfCraft is a local app |
+| AI assistant, cloud storage, sharing for review | 🚫 DocCraft is a local app |
 
 <sub>✅ works today · 🚧 in progress · ⬜ not started · 🚫 not planned</sub>
 
@@ -252,7 +251,7 @@ Build time dependencies:
 
 ## Translating
 
-All of PdfCraft's text is in one file:
+All of DocCraft's text is in one file:
 [`apps/pdfcraft-android/android/app/src/main/res/values/strings.xml`](apps/pdfcraft-android/android/app/src/main/res/values/strings.xml).
 To add a language:
 
@@ -262,15 +261,15 @@ To add a language:
 * open a pull request
 
 The store listing is in `fastlane/metadata/android/en-US/`; a copy in a folder for your language (`es-ES`, `pt-BR`)
-translates it too. On Android 13 and newer, PdfCraft's language can be set on its own under Settings ▸ Apps ▸
-PdfCraft ▸ Language. A few messages from the PDF engine, such as some errors and the names in Undo, are English
+translates it too. On Android 13 and newer, DocCraft's language can be set on its own under Settings ▸ Apps ▸
+DocCraft ▸ Language. A few messages from the PDF engine, such as some errors and the names in Undo, are English
 for now.
 
 <br>
 
 ## License
 
-[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE), at your option. PdfCraft for Android is not affiliated with Adobe;
+[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE), at your option. DocCraft is not affiliated with Adobe;
 Acrobat is a trademark of Adobe Inc.
 
 <br>
