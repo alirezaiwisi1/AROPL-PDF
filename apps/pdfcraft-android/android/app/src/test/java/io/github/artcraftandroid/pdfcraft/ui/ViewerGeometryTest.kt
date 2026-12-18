@@ -342,10 +342,10 @@ class ViewerGeometryTest {
     fun aPinchOutRerendersWhenItEnds() {
         val s = state(List(20) { letter })
         val start = s.baseLevel()
-        s.setPinching(true)
+        s.pinch(true)
         s.zoomTo(0.3f, Offset(540f, 1000f))
         assertEquals(start, s.baseLevel())
-        s.setPinching(false)
+        s.pinch(false)
         assertTrue(s.baseLevel() < start)
     }
 }

@@ -225,7 +225,7 @@ fun PageCanvas(
                         if (started) {
                             if (pressed.size > 1) {
                                 pinched = true
-                                state.setPinching(true)
+                                state.pinch(true)
                                 val c = event.calculateCentroid()
                                 centroid = c
                                 if (zoomChange != 1f) state.zoomBy(zoomChange, c)
@@ -236,7 +236,7 @@ fun PageCanvas(
                         lastChange = pressed.first()
                         tracker.addPosition(lastChange.uptimeMillis, lastChange.position)
                     } } finally {
-                        state.setPinching(false)
+                        state.pinch(false)
                     }
                     if (!started) return@awaitEachGesture
                     val v = tracker.calculateVelocity()

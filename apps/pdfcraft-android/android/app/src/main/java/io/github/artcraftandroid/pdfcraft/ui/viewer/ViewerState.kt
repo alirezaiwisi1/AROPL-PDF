@@ -61,7 +61,7 @@ class ViewerState(pages: List<PageSize>) {
         private set
     private var heldBaseLevel = 0
 
-    fun setPinching(on: Boolean) {
+    fun pinch(on: Boolean) {
         if (on == pinching) return
         if (on) heldBaseLevel = baseLevel()
         pinching = on
