@@ -218,6 +218,14 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// [`Self::page_images`] to run later, away from whatever holds this document (a viewer
+    /// reads the pictures of each page it shows while renders go on). The document's objects are
+    /// shared, not copied, so taking it is cheap.
+    pub fn page_images_later(&self, page: usize) -> impl FnOnce() -> Vec<pdfcraft_edit::PageImage> + Send + use<> {
+        let cos = self.editor.as_ref().map(|e| e.cos.clone());
+        move || cos.and_then(|cos| pdfcraft_edit::page_images(&cos, page).ok()).unwrap_or_default()
+    }
+
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {

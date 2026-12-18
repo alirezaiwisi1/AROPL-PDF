@@ -86,6 +86,8 @@ fun PageCanvas(
     margin: Dp = 0.dp,
     gesturesEnabled: Boolean = true,
     onTap: (Offset, PagePoint?) -> Unit = { _, _ -> },
+    /** A tap that turned out not to be the first of a double tap (see [detectQuickTaps]). */
+    onSingleTap: (Offset, PagePoint?) -> Unit = { _, _ -> },
     onLongPress: (Offset, PagePoint?) -> Unit = { _, _ -> },
     onDoubleTap: () -> Unit = {},
     onGestureStart: () -> Unit = {},
@@ -111,7 +113,7 @@ fun PageCanvas(
 
     // keep the renderers working on what is in view
     LaunchedEffect(state, images, generation) {
-        snapshotFlow { Triple(state.zoom, state.scrollX to state.scrollY, state.layout) }.collect {
+        snapshotFlow { listOf(state.zoom, state.scrollX to state.scrollY, state.layout, state.pinching) }.collect {
             images.want(state.requests(generation, maxScale))
         }
     }
@@ -136,6 +138,7 @@ fun PageCanvas(
                         }
                     },
                     onTap = { p -> onTap(p, state.screenToPage(p)) },
+                    onSingleTap = { p -> onSingleTap(p, state.screenToPage(p)) },
                     onLongPress = { p -> onLongPress(p, state.screenToPage(p)) },
                     onPress = { flinger[0]?.cancel() },
                 )
@@ -204,7 +207,8 @@ fun PageCanvas(
                     var pinched = false
                     var centroid = down.position
                     var lastChange: PointerInputChange = down
-                    while (true) {
+                    // whole pages re-render for the new zoom once the fingers lift, not at every step
+                    try { while (true) {
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.isEmpty()) break
@@ -221,6 +225,7 @@ fun PageCanvas(
                         if (started) {
                             if (pressed.size > 1) {
                                 pinched = true
+                                state.setPinching(true)
                                 val c = event.calculateCentroid()
                                 centroid = c
                                 if (zoomChange != 1f) state.zoomBy(zoomChange, c)
@@ -230,6 +235,8 @@ fun PageCanvas(
                         }
                         lastChange = pressed.first()
                         tracker.addPosition(lastChange.uptimeMillis, lastChange.position)
+                    } } finally {
+                        state.setPinching(false)
                     }
                     if (!started) return@awaitEachGesture
                     val v = tracker.calculateVelocity()
@@ -250,7 +257,7 @@ fun PageCanvas(
             // read the image version so arrivals redraw
             images.version
             drawRect(look.background)
-            drawPages(state, images, generation, look, maxScale * 4f)
+            drawPages(state, images, generation, look, maxScale)
             overlay()
         }
     }
@@ -283,29 +290,28 @@ private fun DrawScope.drawPages(state: ViewerState, images: PageImages, gen: Lon
         val r = state.pageRectOnScreen(i)
         // a thin shadow line around the paper, as a printed page on a grey desk
         drawRect(look.pageShadow, topLeft = Offset(r.left - 1f, r.top - 1f), size = Size(r.width + 2f, r.height + 2f))
-        val base = images.get(ImageKey(i, gen, state.baseLevel())) ?: images.get(ImageKey(i, gen, 0)) ?: images.latestBase(i)
+        val base = images.get(state.baseKey(i, gen, state.baseLevel(), maxScale)) ?: images.get(state.baseKey(i, gen, 0, maxScale)) ?: images.latestBase(i)
         val veil = look.veil
-        val dark = veil != null && veil.dark(i, base?.nativeDark == true)
+        val boxes = veil?.boxes?.get(i)
+        val wantsDark = veil != null && veil.dark(i, base?.nativeDark == true)
+        // a dark page waits for its pictures' boxes, so its photos never flash inverted
+        if (wantsDark && boxes == null) {
+            drawRect(Veil.Paper, topLeft = r.topLeft, size = r.size)
+            continue
+        }
+        val dark = wantsDark
         // the pictures a dark page keeps in colour, on screen
         val kept = if (veil != null && dark) {
             val k = r.width / state.pages[i].width
-            veil.boxes[i]?.map { b -> Rect(r.left + b[0] * k, r.top + b[1] * k, r.left + b[2] * k, r.top + b[3] * k) }.orEmpty()
+            boxes.orEmpty().map { b -> Rect(r.left + b[0] * k, r.top + b[1] * k, r.left + b[2] * k, r.top + b[3] * k) }
         } else emptyList()
         drawRect(if (dark) Veil.Paper else Color.White, topLeft = r.topLeft, size = r.size)
         if (base != null) drawImageIn(base, baseRect(base, r, state.pixelsPerPoint(i)), dark, kept)
         if (level > 0) {
-            val s = state.levelScale(i, level, maxScale)
-            val k = state.pixelsPerPoint(i) / s
+            val k = state.pixelsPerPoint(i) / state.levelScale(i, level, maxScale)
             // every tile of this page at this level that is ready
-            val page = state.pages[i]
-            val cols = (kotlin.math.ceil(page.width * s).toInt() + ViewerState.TILE - 1) / ViewerState.TILE
-            val rows = (kotlin.math.ceil(page.height * s).toInt() + ViewerState.TILE - 1) / ViewerState.TILE
-            val vx0 = ((0f - r.left) / k).coerceAtLeast(0f).toInt() / ViewerState.TILE
-            val vy0 = ((0f - r.top) / k).coerceAtLeast(0f).toInt() / ViewerState.TILE
-            val vx1 = ((size.width - r.left) / k).toInt() / ViewerState.TILE
-            val vy1 = ((size.height - r.top) / k).toInt() / ViewerState.TILE
-            for (ty in vy0..minOf(vy1, rows - 1)) for (tx in vx0..minOf(vx1, cols - 1)) {
-                val t = images.get(ImageKey(i, gen, level, ty * cols + tx)) ?: continue
+            for (key in state.tileKeysOnScreen(i, gen, level, maxScale)) {
+                val t = images.get(key) ?: continue
                 val dst = Rect(r.left + t.x * k, r.top + t.y * k, r.left + (t.x + t.bitmap.width) * k, r.top + (t.y + t.bitmap.height) * k)
                 drawImageIn(t, dst, dark, kept)
             }
@@ -355,13 +361,17 @@ private const val DOUBLE_TAP_MS = 250
  * Taps without waiting: [onTap] runs as the finger lifts, where detectTapGestures holds it back
  * for the double-tap timeout (about 300 ms) to rule out a second tap, which made showing the bars
  * lag. A second tap soon after is still a double tap ([onDoubleTap] then undoes what the first
- * tap did to the bars); a long press is [onLongPress]. [onPress] runs at every touch down.
+ * tap did to the bars); a long press is [onLongPress]. [onSingleTap] runs once the double-tap
+ * timeout has passed with no second tap: what a tap must not do on the way to a double tap
+ * (follow a link, open a field or comment, turn the page). A second tap far from the first is
+ * a tap of its own. [onPress] runs at every touch down.
  */
 internal suspend fun PointerInputScope.detectQuickTaps(
     onDoubleTap: (Offset) -> Unit,
     onTap: (Offset) -> Unit,
     onLongPress: (Offset) -> Unit = {},
     onPress: () -> Unit = {},
+    onSingleTap: (Offset) -> Unit = {},
 ) = awaitEachGesture {
     val down = awaitFirstDown()
     onPress()
@@ -383,18 +393,34 @@ internal suspend fun PointerInputScope.detectQuickTaps(
     }
     if (up == null) return@awaitEachGesture
     up.consume()
-    onTap(up.position)
-    // a second tap soon after, near the first: a double tap
-    val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
-        var d: PointerInputChange
-        do {
-            d = awaitFirstDown()
-        } while (d.uptimeMillis - up.uptimeMillis < viewConfiguration.doubleTapMinTimeMillis)
-        d
-    } ?: return@awaitEachGesture
-    if ((second.position - up.position).getDistance() > viewConfiguration.touchSlop * 4f) return@awaitEachGesture
-    onPress()
-    val secondUp = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() } ?: return@awaitEachGesture
-    secondUp.consume()
-    onDoubleTap(secondUp.position)
+    var tap: PointerInputChange = up
+    while (true) {
+        onTap(tap.position)
+        val first = tap
+        // a second tap soon after, near the first: a double tap
+        val second = withTimeoutOrNull(viewConfiguration.doubleTapTimeoutMillis) {
+            var d: PointerInputChange
+            do {
+                d = awaitFirstDown()
+            } while (d.uptimeMillis - first.uptimeMillis < viewConfiguration.doubleTapMinTimeMillis)
+            d
+        }
+        if (second == null) {
+            onSingleTap(first.position)
+            return@awaitEachGesture
+        }
+        onPress()
+        val far = (second.position - first.position).getDistance() > viewConfiguration.touchSlop * 4f
+        val secondUp = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() }
+        if (far) {
+            // the first was a single tap; the second, elsewhere, is a new one
+            onSingleTap(first.position)
+            tap = secondUp?.also { it.consume() } ?: return@awaitEachGesture
+            continue
+        }
+        if (secondUp == null) return@awaitEachGesture
+        secondUp.consume()
+        onDoubleTap(secondUp.position)
+        return@awaitEachGesture
+    }
 }

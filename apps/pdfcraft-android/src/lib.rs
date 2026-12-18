@@ -430,7 +430,9 @@ struct TextCache {
 pub struct MobileSession {
     auto: Mutex<Automation>,
     renderers: Mutex<RendererCache>,
-    texts: Mutex<HashMap<u64, TextCache>>,
+    /// One lock per document, so reading a page's text in one document (search) doesn't hold
+    /// up a long press in another.
+    texts: Mutex<HashMap<u64, Arc<Mutex<Option<TextCache>>>>>,
 }
 
 impl MobileSession {
@@ -484,13 +486,14 @@ impl MobileSession {
         if index >= pages {
             return Err(MobileError::Command(format!("page {} is out of range: the document has {pages} pages", index.saturating_add(1))));
         }
-        let mut texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = self.texts.lock().unwrap_or_else(PoisonError::into_inner).entry(doc).or_default().clone();
+        let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
         let fresh = || TextCache {
             bytes: bytes.clone(),
             renderer: PageRenderer::new(bytes.clone(), RenderConfig { password: password.as_deref().map(Arc::from), ..RenderConfig::default() }),
             pages: vec![None; pages],
         };
-        let entry = texts.entry(doc).or_insert_with(fresh);
+        let entry = slot.get_or_insert_with(fresh);
         if !Arc::ptr_eq(&entry.bytes, &bytes) || entry.pages.len() != pages {
             *entry = fresh();
         }
@@ -587,7 +590,9 @@ impl MobileSession {
                 hide_comments: d.comments_hidden(),
                 hide_notes: true,
                 ..RenderConfig::default()
-            };
+            }
+            // on screen only: a font the PDF doesn't embed (Persian, CJK) is drawn with the phone's own face
+            .on_screen();
             (d.display.clone(), config, d.info.pages.len())
         })?;
         let index = page as usize;
@@ -602,6 +607,23 @@ impl MobileSession {
             return Err(MobileError::Render(format!("page {} could not be drawn: {e}", index.saturating_add(1))));
         }
         Ok(RenderedImage { width: out.width, height: out.height, rgba: out.rgba.to_vec() })
+    }
+
+    /// The boxes (top-left-origin points, four numbers each) of the raster images page `page`
+    /// (0-based) of `doc` draws, as much of each as shows; forms are left out. The page is read
+    /// without holding the session, so renders and tools go on meanwhile (Veil asks this for
+    /// every page it shows).
+    pub fn picture_boxes(&self, doc: u64, page: u32) -> Result<Vec<f32>, MobileError> {
+        let index = page as usize;
+        let (info, read) = self.with_doc(doc, |d| (d.info.pages.get(index).cloned(), d.page_images_later(index)))?;
+        let info = info.ok_or_else(|| MobileError::Command(format!("page {} is out of range", index.saturating_add(1))))?;
+        let mut out = Vec::new();
+        for im in read().iter().filter(|im| !im.is_form) {
+            let r = im.visible_rect.unwrap_or(im.rect);
+            let (u, v) = (info.user_to_view(r[0] as f32, r[1] as f32), info.user_to_view(r[2] as f32, r[3] as f32));
+            out.extend([u[0].min(v[0]), u[1].min(v[1]), u[0].max(v[0]), u[1].max(v[1])]);
+        }
+        Ok(out)
     }
 
     /// Run tool `name` with JSON arguments (`""` = none) and return its JSON result: the tools and

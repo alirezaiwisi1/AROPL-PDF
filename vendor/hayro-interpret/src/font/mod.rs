@@ -28,6 +28,7 @@ use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub(crate) mod arabic;
 mod blob;
 mod cid;
 mod generated;
@@ -301,6 +302,29 @@ impl<'a> Font<'a> {
         }
     }
 
+    /// PdfCraft patch: how the glyph of `code` joins its neighbours, for a substitute drawing
+    /// Arabic text (`None` for every other font, and for marks). See `arabic`.
+    pub(crate) fn arabic_joins(&self, code: u32) -> Option<arabic::Joins> {
+        match &self.1 {
+            FontType::Type0(t) if t.shapes_arabic() => arabic::joins(&t.unicode_text(code)?),
+            _ => None,
+        }
+    }
+
+    /// PdfCraft patch: whether this font's letters join (see [`Self::arabic_joins`]).
+    pub(crate) fn shapes_arabic(&self) -> bool {
+        matches!(&self.1, FontType::Type0(t) if t.shapes_arabic())
+    }
+
+    /// PdfCraft patch: the glyph of `code` in the form it takes when it joins the letter before
+    /// it (`prev`) and after it (`next`).
+    pub(crate) fn map_code_joined(&self, code: u32, prev: bool, next: bool) -> GlyphId {
+        match &self.1 {
+            FontType::Type0(t) => t.map_arabic_form(code, prev, next).unwrap_or_else(|| t.map_code(code)),
+            _ => self.map_code(code),
+        }
+    }
+
     pub(crate) fn get_glyph(
         &self,
         glyph: GlyphId,
@@ -560,6 +584,10 @@ pub struct FallbackFontQuery {
     pub is_small_cap: bool,
     /// The character collection (registry/ordering) if this is a CID font.
     pub character_collection: Option<CharacterCollection>,
+    /// PdfCraft patch: characters the font's `/ToUnicode` map gives (a bounded sample), so a
+    /// resolver can pick a face that covers the text's writing system (Arabic, CJK) when the
+    /// name and character collection say nothing about it (`/Identity`, `Tahoma`).
+    pub unicode_sample: Vec<char>,
 }
 
 impl FallbackFontQuery {
@@ -657,6 +685,7 @@ impl Default for FallbackFontQuery {
             is_bold: false,
             is_small_cap: false,
             character_collection: None,
+            unicode_sample: Vec::new(),
         }
     }
 }

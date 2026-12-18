@@ -307,4 +307,45 @@ class ViewerGeometryTest {
             java.util.Locale.setDefault(before)
         }
     }
+
+    /**
+     * Deep zoom on a small page (scale 4.2 px/pt, density 2, so the 16 dp cap is 32 px/pt): the
+     * tiles the canvas looks up are the ones requested, at the same scale (#T1: drawing used a cap
+     * four times the requests' and looked tiles up at the wrong scale).
+     */
+    @Test
+    fun drawnTilesAreTheRequestedOnes() {
+        val s = state(listOf(PageSize(1080f / 4.2f, 400f)))
+        s.zoomTo(10f, Offset(540f, 300f))
+        val cap = 16f * 2f
+        val level = s.detailLevel()
+        val requested = s.requests(7L, cap).map { it.key }.filter { !it.isBase }.toSet()
+        val drawn = s.tileKeysOnScreen(0, 7L, level, cap).toSet()
+        assertTrue(drawn.isNotEmpty())
+        assertEquals(requested, drawn)
+        assertTrue(drawn.all { it.scale == s.levelScale(0, level, cap) })
+    }
+
+    /** A new layout (rotation, split screen) asks for new pixels: the scale is part of the key. */
+    @Test
+    fun aNewLayoutAsksForNewPixels() {
+        val s = state(listOf(letter))
+        val before = s.baseKey(0, 1L, 0, 32f)
+        s.setViewport(2000f, 1080f)
+        val after = s.baseKey(0, 1L, 0, 32f)
+        assertTrue(before != after)
+        assertEquals(s.requests(1L, 32f).first().key, after)
+    }
+
+    /** A pinch-out keeps whole pages at their level until the fingers lift. */
+    @Test
+    fun aPinchOutRerendersWhenItEnds() {
+        val s = state(List(20) { letter })
+        val start = s.baseLevel()
+        s.setPinching(true)
+        s.zoomTo(0.3f, Offset(540f, 1000f))
+        assertEquals(start, s.baseLevel())
+        s.setPinching(false)
+        assertTrue(s.baseLevel() < start)
+    }
 }

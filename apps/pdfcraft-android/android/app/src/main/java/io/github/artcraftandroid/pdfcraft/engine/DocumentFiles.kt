@@ -275,7 +275,8 @@ class DocumentFiles(private val context: Context) {
             return if (clean.lowercase().endsWith(".pdf")) clean else "$clean.pdf"
         }
 
-        private fun sha(s: String): String =
+        /** The first 12 bytes of [s]'s SHA-256, in hex: a file name for it. */
+        fun sha(s: String): String =
             MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
     }
 }

@@ -149,6 +149,11 @@ pub(crate) struct TextState<'a> {
     // When setting the text rendering mode to `clip`, the glyphs should instead be collected
     // as paths and then applied as 1 single clip path. This field stores those clip paths.
     pub(crate) clip_paths: BezPath,
+
+    /// PdfCraft patch: where the last Arabic run drawn with a substitute ended (text-space x and
+    /// y of the text matrix) and how its last letter joins, so a run drawn right after it on the
+    /// same baseline joins it (writers that place each glyph with its own `Tm` or `Tj`).
+    pub(crate) arabic_prev: Option<(f64, f64, crate::font::arabic::Joins)>,
 }
 
 impl<'a> TextState<'a> {
@@ -245,6 +250,7 @@ impl Default for TextState<'_> {
             text_line_matrix: Affine::IDENTITY,
             rise: 0.0,
             clip_paths: BezPath::default(),
+            arabic_prev: None,
         }
     }
 }

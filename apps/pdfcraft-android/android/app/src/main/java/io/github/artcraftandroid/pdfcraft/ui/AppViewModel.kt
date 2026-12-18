@@ -102,7 +102,27 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         (heapMb / 4).coerceIn(32, 192) * 1024 * 1024
     }
 
+    /** In the background (or short of memory) the page images go, but for the whole pages in view. */
+    private val trimImages = object : android.content.ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) document?.images?.trimToView()
+        }
+
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() {
+            document?.images?.trimToView()
+        }
+    }
+
+    override fun onCleared() {
+        getApplication<Application>().unregisterComponentCallbacks(trimImages)
+        super.onCleared()
+    }
+
     init {
+        app.registerComponentCallbacks(trimImages)
         // Dispatched, not immediate: this starts once the constructor has finished. When the
         // process is still alive (a file opened from another app after Back closed the last one),
         // the engine is already loaded, so an immediate start ran on into fields declared further
@@ -499,11 +519,17 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
      * A tap at [at]: follow the link there, if any (a page of this document straight away, a
      * web address after asking). Returns whether there was one.
      */
+    /** Whether a tap at [at] would open a field, a comment or a link (it then waits out a double tap). */
+    fun hasTapTarget(doc: OpenDocument, at: PagePoint?): Boolean =
+        at != null && (fieldAt(doc, at) != null || commentAt(doc, at) != null || linkAt(doc, at) != null)
+
+    private fun linkAt(doc: OpenDocument, at: PagePoint) = doc.links[at.page]?.firstOrNull { l ->
+        l.rect.size == 4 && at.x in l.rect[0]..l.rect[2] && at.y in l.rect[1]..l.rect[3]
+    }
+
     fun tapLink(doc: OpenDocument, at: PagePoint?): Boolean {
         if (at == null) return false
-        val link = doc.links[at.page]?.firstOrNull { l ->
-            l.rect.size == 4 && at.x in l.rect[0]..l.rect[2] && at.y in l.rect[1]..l.rect[3]
-        } ?: return false
+        val link = linkAt(doc, at) ?: return false
         doc.linkFlash = LinkFlash(at.page, link.rect.toFloatArray())
         viewModelScope.launch {
             delay(300)
@@ -913,10 +939,16 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         appPrefs.edit().putBoolean("nightMode", on).apply()
     }
 
-    /** The boxes (points) Veil keeps in colour on [page]: its pictures, not its forms, specks or a whole-page scan. */
-    suspend fun veilBoxes(doc: OpenDocument, page: Int): List<FloatArray> {
+    /**
+     * The boxes (points) Veil keeps in colour on [page]: its pictures, not its forms, specks or a
+     * whole-page scan; null when they couldn't be read (asked again later). Read beside the
+     * engine's commands and renders, not in their queue.
+     */
+    suspend fun veilBoxes(doc: OpenDocument, page: Int): List<FloatArray>? {
+        val eng = engine ?: return null
         val size = doc.info.pages.getOrNull(page) ?: return emptyList()
-        val shown = pagePictures(doc, page).filter { it.kind == "image" }.map { it.shown }
+        val flat = runCatching { withContext(eng.pictures) { eng.session.pictureBoxes(doc.id, page.toUInt()) } }.getOrNull() ?: return null
+        val shown = flat.chunked(4).filter { it.size == 4 }.map { it.toFloatArray() }
         return io.github.artcraftandroid.pdfcraft.ui.viewer.keptPictures(shown, size.width, size.height)
     }
 
@@ -1925,11 +1957,13 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
      * A tap at [at]: fill the form field there, if any (a check box or radio button toggles at
      * once). Returns whether there was one.
      */
+    private fun fieldAt(doc: OpenDocument, at: PagePoint) = doc.widgets.firstOrNull { w ->
+        w.page.toInt() == at.page && w.rect.size == 4 && at.x in w.rect[0]..w.rect[2] && at.y in w.rect[1]..w.rect[3]
+    }
+
     fun tapField(doc: OpenDocument, at: PagePoint?): Boolean {
         if (at == null || doc.widgets.isEmpty()) return false
-        val w = doc.widgets.firstOrNull { w ->
-            w.page.toInt() == at.page && w.rect.size == 4 && at.x in w.rect[0]..w.rect[2] && at.y in w.rect[1]..w.rect[3]
-        } ?: return false
+        val w = fieldAt(doc, at) ?: return false
         if (w.readOnly) return true
         if (!doc.info.allowsFormFilling) {
             tell(text(R.string.msg_tool_blocked_security))
@@ -2181,8 +2215,14 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             val named = File(picked.parentFile, Convertible.sourceName(picked.name, mime))
             if (named != picked) picked.renameTo(named)
             if (!Convertible.needsReencoding(mime)) return@withContext named
-            val bmp = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(named)) { d, _, _ ->
+            val bmp = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(named)) { d, info, _ ->
                 d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                // a camera's 50-megapixel HEIC would not fit in memory whole: at most MAX_CONVERT_SIDE a side
+                val side = maxOf(info.size.width, info.size.height)
+                if (side > MAX_CONVERT_SIDE) {
+                    val k = MAX_CONVERT_SIDE.toFloat() / side
+                    d.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1))
+                }
             }
             val alpha = bmp.hasAlpha()
             File(named.parentFile, named.nameWithoutExtension + if (alpha) ".png" else ".jpg").also { out ->
@@ -2190,7 +2230,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 bmp.recycle()
             }
         }
-        val out = File(app.cacheDir, "converted/${Integer.toHexString(uri.toString().hashCode())}/" + DocumentFiles.safeName(name.substringBeforeLast('.')))
+        val out = File(app.cacheDir, "converted/${DocumentFiles.sha(uri.toString())}/" + DocumentFiles.safeName(name.substringBeforeLast('.')))
         try {
             withContext(Dispatchers.IO) { out.parentFile?.mkdirs() }
             eng.tool("doc_create_multiple", mapOf("paths" to listOf(src.absolutePath), "out" to out.absolutePath, "mode" to "combine"))
@@ -3004,12 +3044,14 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     var selectedComment by mutableStateOf<Pair<OpenDocument, io.github.artcraftandroid.pdfcraft.core.CommentInfo>?>(null)
 
     /** A tap at [at]: select the comment there (the top one), if any. */
+    private fun commentAt(doc: OpenDocument, at: PagePoint) = doc.comments.lastOrNull { c ->
+        c.page.toInt() == at.page && c.replyTo == null && c.state == null && c.rect.size == 4 &&
+            at.x in (c.rect[0] - 4)..(c.rect[2] + 4) && at.y in (c.rect[1] - 4)..(c.rect[3] + 4)
+    }
+
     fun tapComment(doc: OpenDocument, at: PagePoint?): Boolean {
         if (at == null) return false
-        val hit = doc.comments.lastOrNull { c ->
-            c.page.toInt() == at.page && c.replyTo == null && c.state == null && c.rect.size == 4 &&
-                at.x in (c.rect[0] - 4)..(c.rect[2] + 4) && at.y in (c.rect[1] - 4)..(c.rect[3] + 4)
-        } ?: return false
+        val hit = commentAt(doc, at) ?: return false
         selectedComment = doc to hit
         return true
     }
@@ -3110,6 +3152,9 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         return out
     }
 }
+
+/** The longest side (pixels) a picture is decoded at when it is converted to a PDF. */
+private const val MAX_CONVERT_SIDE = 6000
 
 /** The most files Create PDF converts at once. */
 private const val MAX_CREATE_FILES = 12

@@ -1,18 +1,53 @@
 use crate::GlyphDrawMode;
 use crate::context::Context;
 use crate::device::Device;
-use crate::font::Glyph;
+use crate::font::arabic::{Joins, run_forms};
+use crate::font::{Font, Glyph};
 use crate::interpret::path::get_paint;
-use crate::interpret::state::TextStateFont;
+use crate::interpret::state::{TextState, TextStateFont};
 use hayro_syntax::object;
 use hayro_syntax::page::Resources;
 use kurbo::Affine;
+
+/// PdfCraft patch: the text shown right after a string, for Arabic letter joining: where it
+/// starts (text-space x and y; `None` where it goes on from the string's end, as the next string
+/// of a `TJ` array does) and how its first letter joins.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NextText {
+    pub(crate) start: Option<(f64, f64)>,
+    pub(crate) joins: Joins,
+}
+
+/// PdfCraft patch: how the first letter of `text` joins, in `font` (`None` for a font whose
+/// letters don't join, or text with no letter).
+pub(crate) fn first_joins(font: &Font<'_>, text: &object::String<'_>) -> Option<Joins> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let (code, adv) = font.read_code(bytes, i);
+        if adv == 0 {
+            break;
+        }
+        i += adv;
+        if let Some(j) = font.arabic_joins(code) {
+            return Some(j);
+        }
+    }
+    None
+}
+
+/// How far apart (text space) two runs may be and still be one word: a third of the font size.
+fn join_tolerance(state: &TextState<'_>) -> f64 {
+    let [a, b, c, d, _, _] = state.text_matrix.as_coeffs();
+    0.3 * state.font_size.abs() as f64 * a.hypot(b).max(c.hypot(d)).max(1e-6) + 0.01
+}
 
 pub(crate) fn show_text_string<'a>(
     ctx: &mut Context<'a>,
     device: &mut impl Device<'a>,
     resources: &Resources<'a>,
     text: &object::String<'_>,
+    after: Option<NextText>,
 ) {
     let Some(font) = ctx.get().text_state.font.clone() else {
         warn!("tried to show text without active font");
@@ -28,15 +63,50 @@ pub(crate) fn show_text_string<'a>(
     let show_glyphs = matches!(font, TextStateFont::Font(_))
         || (matches!(font, TextStateFont::Fallback(_)) && bytes.is_ascii());
 
+    // PdfCraft patch: an Arabic run in a substitute takes its letters' joining forms (see
+    // `font::arabic`), also across the runs drawn just before and after it on its baseline.
+    let forms = (show_glyphs && font.shapes_arabic()).then(|| {
+        let mut codes = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            let (code, adv) = font.read_code(bytes, i);
+            if adv == 0 {
+                break;
+            }
+            i += adv;
+            codes.push((code, adv));
+        }
+        let state = &ctx.get().text_state;
+        let tol = join_tolerance(state);
+        let near = |(x0, y0): (f64, f64), (x1, y1): (f64, f64)| (x0 - x1).abs() < tol && (y0 - y1).abs() < tol;
+        let at = |m: Affine| (m.as_coeffs()[4], m.as_coeffs()[5]);
+        let start = at(state.text_matrix);
+        let left = state.arabic_prev.filter(|(x, y, _)| near((*x, *y), start)).map(|p| p.2);
+        let mut end = state.clone();
+        for (code, adv) in &codes {
+            end.apply_code_advance(*code, *adv);
+        }
+        let end = at(end.text_matrix);
+        let right = after.filter(|n| n.start.is_none_or(|s| near(s, end))).map(|n| n.joins);
+        let units: Vec<_> = codes.iter().map(|(code, _)| font.arabic_joins(*code)).collect();
+        let last = units.iter().rev().find_map(|u| *u).map(|j| (end.0, end.1, j));
+        (run_forms(&units, left, right), last)
+    });
+
     let mut cur_idx = 0;
+    let mut index = 0;
 
     while cur_idx < bytes.len() {
         let (code, adv) = font.read_code(bytes, cur_idx);
         cur_idx += adv;
 
         if show_glyphs {
+            let glyph = match forms.as_ref().and_then(|(f, _)| f.get(index)) {
+                Some(&(prev, next)) => font.map_code_joined(code, prev, next),
+                None => font.map_code(code),
+            };
             let (glyph, glyph_transform) = font.get_glyph(
-                font.map_code(code),
+                glyph,
                 code,
                 ctx,
                 resources,
@@ -46,6 +116,11 @@ pub(crate) fn show_text_string<'a>(
         }
 
         ctx.get_mut().text_state.apply_code_advance(code, adv);
+        index += 1;
+    }
+
+    if let Some((_, last)) = forms {
+        ctx.get_mut().text_state.arabic_prev = last;
     }
 }
 

@@ -29,6 +29,9 @@ class Engine private constructor(val session: MobileSession) {
     /** Thumbnails (page grids, recent files). */
     val thumbnails: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1)
 
+    /** Veil's reads of each page's pictures: beside the commands and renders, never behind them. */
+    val pictures: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1)
+
     /** Run [block] on the session, after the commands issued before it. */
     suspend fun <T> command(block: MobileSession.() -> T): T = withContext(commands) { session.block() }
 

@@ -1,0 +1,4 @@
+* Persian, Arabic, Chinese, Japanese and Korean text in fonts a PDF doesn't embed is drawn with the phone's own fonts
+* Text stays sharp and in place at deep zoom and after rotating
+* A double tap zooms without opening a link or turning the page
+* Smoother zooming out and dark mode

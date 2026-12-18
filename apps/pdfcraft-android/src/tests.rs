@@ -442,3 +442,33 @@ fn form_scripts_run_when_fields_are_filled_and_buttons_pressed() {
     let big = run("form_fill", json!({"doc": doc, "values": {"b": "8"}}));
     assert_eq!(big["alerts"], json!(["Big"]), "{big}");
 }
+
+/// Veil's picture boxes are read without the session's lock and agree with `page_images`: the
+/// shown part of each raster image, in top-left-origin points.
+#[test]
+fn picture_boxes_match_page_images() {
+    const RED_PNG: [u8; 73] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x08,
+        0x02, 0x00, 0x00, 0x00, 0x26, 0x93, 0x09, 0x29, 0x00, 0x00, 0x00, 0x10, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x47, 0x0c,
+        0xc4, 0x71, 0x00, 0xae, 0x93, 0x0f, 0xf1, 0xd0, 0x5f, 0x23, 0x9e, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    let dir = scratch();
+    let png = dir.join("red.png");
+    std::fs::write(&png, RED_PNG).unwrap();
+    let s = MobileSession::new();
+    let made: Value = serde_json::from_str(&s.execute("doc_create".into(), json!({ "from": "images", "paths": [png], "dpi": 1 }).to_string()).unwrap()).unwrap();
+    let doc = made["doc"].as_u64().unwrap();
+    s.execute("image_edit".into(), json!({ "doc": doc, "page": 1, "image": 1, "action": "move", "rect": [5, 5, 25, 35] }).to_string()).unwrap();
+    s.execute("image_edit".into(), json!({ "doc": doc, "page": 1, "image": 1, "action": "crop", "rect": [10, 10, 25, 30] }).to_string()).unwrap();
+    let boxes = s.picture_boxes(doc, 0).unwrap();
+    assert_eq!(boxes.len(), 4);
+    for (got, want) in boxes.iter().zip([10.0, 10.0, 25.0, 30.0]) {
+        assert!((got - want).abs() < 0.01, "{boxes:?}");
+    }
+    assert!(s.picture_boxes(doc, 1).is_err());
+    assert!(s.picture_boxes(blank_doc(&s), 0).unwrap().is_empty());
+}
+
+fn blank_doc(s: &MobileSession) -> u64 {
+    s.open(blank_pdf(1), None).unwrap().id
+}

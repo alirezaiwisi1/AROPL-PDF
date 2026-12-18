@@ -50,6 +50,9 @@ pub(crate) struct Type0Font {
     /// such text as the code's Unicode value; the identity CMap the name resolves to maps codes
     /// to CIDs only and gave no text at all.
     identity_to_unicode: bool,
+    /// PdfCraft patch: a substitute draws Arabic text from `/ToUnicode`, so its letters take
+    /// their joining forms from their neighbours (see `arabic`).
+    arabic: bool,
 }
 
 impl Type0Font {
@@ -79,6 +82,11 @@ impl Type0Font {
             .filter(|cc| cc.family != CidFamily::AdobeIdentity)
             .or_else(|| read_cid_system_info(&descendant_font));
 
+        // PdfCraft patch: read before the substitute is chosen, so the query can say which
+        // writing system the text is in.
+        let mut to_unicode = read_to_unicode(dict, cmap_resolver);
+        let unicode_sample = to_unicode.as_ref().map(|m| m.unicode_sample(256)).unwrap_or_default();
+
         let (font_type, fallback, _is_standard_fallback) = match FontType::new(&font_descriptor) {
             Some(ft) => (ft, false, false),
             None => {
@@ -90,6 +98,7 @@ impl Type0Font {
                         let mut query =
                             FallbackFontQuery::with_descriptor(dict, Some(font_descriptor.clone()));
                         query.character_collection = character_collection.clone();
+                        query.unicode_sample = unicode_sample.clone();
 
                         warn!(
                             "unable to load CID font {} ({:?}), attempting fallback",
@@ -125,7 +134,6 @@ impl Type0Font {
         let cid_to_gid_map = CidToGIdMap::new(&descendant_font).unwrap_or_default();
         let cache_key = dict.cache_key();
 
-        let mut to_unicode = read_to_unicode(dict, cmap_resolver);
         let identity_to_unicode = dict
             .get::<Name<'_>>(TO_UNICODE)
             .is_some_and(|n| matches!(n.as_ref(), b"Identity-H" | b"Identity-V"));
@@ -175,6 +183,7 @@ impl Type0Font {
             to_unicode_is_cid_indexed,
             adobe_collection,
             identity_to_unicode,
+            arabic: fallback && unicode_sample.iter().any(|c| super::arabic::is_arabic(*c)),
         })
     }
 
@@ -196,6 +205,25 @@ impl Type0Font {
         {
             // Yay, Unicode worked!
             return glyph;
+        }
+
+        // PdfCraft patch: a lam-alef ligature (its text is two letters) is drawn from its
+        // presentation form, as a letter is from its character.
+        if self.arabic
+            && let Some(glyph) = self.map_arabic_form(code, false, false)
+        {
+            return glyph;
+        }
+
+        // PdfCraft patch: the PDF says which character this is and the substitute has no glyph
+        // for it. The CID of a TrueType font that isn't embedded numbers that font's glyphs, so
+        // taken as the substitute's glyph index it drew unrelated Latin letters (Persian in a
+        // `Tahoma` that wasn't embedded); draw .notdef as for any character a face lacks.
+        if self.fallback
+            && !matches!(&self.font_type, FontType::Cff(c) if c.is_cid())
+            && self.unicode_text(code).is_some_and(|t| !t.is_empty() && t != "\0")
+        {
+            return GlyphId::NOTDEF;
         }
 
         // PdfCraft patch: a substitute that isn't CID-keyed numbers its glyphs its own way, so
@@ -305,6 +333,30 @@ impl Type0Font {
                 None
             }
         }
+    }
+
+    /// PdfCraft patch: the text `code` stands for, from `/ToUnicode` (or the collection's UCS2
+    /// map, which is indexed by CID).
+    pub(crate) fn unicode_text(&self, code: u32) -> Option<String> {
+        let to_unicode = self.to_unicode.as_ref()?;
+        let key = if self.to_unicode_is_cid_indexed { self.code_to_cid(code)? } else { code };
+        match to_unicode.lookup_bf_string(key)? {
+            BfString::Char(c) => Some(c.to_string()),
+            BfString::String(s) => Some(s),
+        }
+    }
+
+    /// PdfCraft patch: whether this substitute draws Arabic text, whose letters join.
+    pub(crate) fn shapes_arabic(&self) -> bool {
+        self.arabic
+    }
+
+    /// PdfCraft patch: the glyph for `code` joined to the letter before it (`prev`) and after
+    /// it (`next`), when it is an Arabic letter and the substitute maps that form.
+    pub(crate) fn map_arabic_form(&self, code: u32, prev: bool, next: bool) -> Option<GlyphId> {
+        let FontType::OpenType(t) = &self.font_type else { return None };
+        let form = super::arabic::form(&self.unicode_text(code)?, prev, next)?;
+        t.font_ref().charmap().map(form)
     }
 
     fn code_to_cid(&self, code: u32) -> Option<u32> {
