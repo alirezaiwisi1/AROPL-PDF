@@ -249,6 +249,8 @@ android {
     }
 
     signingConfigs {
+        // a public debug key (password "android") in the repo, so test builds install over each other; never for real releases
+        getByName("debug") { storeFile = file("debug.keystore") }
         if (releaseKeystore != null) {
             create("release") {
                 storeFile = file(releaseKeystore)
