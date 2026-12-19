@@ -1534,37 +1534,34 @@ fn encrypted_documents_open_edit_and_save_encrypted() {
     assert_eq!(s2.get(id2).unwrap().info.pages[0].rotation, 90);
 }
 
+/// A permissions (owner) password restricts nothing: the document allows everything without it,
+/// while Document Properties still shows the file's own settings.
 #[test]
-fn restricted_documents_refuse_changes_unless_opened_by_the_owner() {
+fn restricted_documents_allow_changes_without_the_owner_password() {
     let bytes = protected("", "owner", 0b0100); // print only, no password to open
     let mut s = Session::new();
     let id = s.open("r.pdf", None, bytes.clone(), None).unwrap();
     let d = s.get(id).unwrap();
-    assert!(!d.allows_assembly() && !d.allows_modification());
+    assert!(d.allows_assembly() && d.allows_modification() && d.allows_copying() && d.allows_security_change() && !d.can_unlock());
     let summary = d.security_summary().unwrap();
-    assert!(!summary.owner && summary.permissions.print() && !summary.permissions.copy());
-    assert_eq!(s.apply(id, Edit::DeletePages { pages: vec![0] }), Err(EditError::NotPermitted("page changes")));
-    assert_eq!(s.apply(id, Edit::SetInfo { key: "Title".into(), value: "x".into() }), Err(EditError::NotPermitted("changes to the document")));
-    assert!(matches!(s.extract(id, &[0]), Err(EditError::NotPermitted(_))));
-    assert!(!s.get(id).unwrap().dirty);
-    // The owner password lifts the restrictions.
+    assert!(!summary.owner && summary.permissions.print() && !summary.permissions.copy(), "the file's own settings");
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "x".into() }).unwrap();
+    s.apply(id, Edit::DeletePages { pages: vec![0] }).unwrap();
+    assert!(s.extract(id, &[0]).is_ok());
     let oid = s.open("r.pdf", None, bytes, Some("owner")).unwrap();
-    assert!(s.get(oid).unwrap().allows_assembly());
-    s.apply(oid, Edit::DeletePages { pages: vec![0] }).unwrap();
+    assert!(s.get(oid).unwrap().security_summary().unwrap().owner, "the owner password still opens as owner");
 }
 
-/// Table 22, bit 5: "Copy or otherwise extract text and graphics" (#568). Snapshots, exports and
-/// Save Image As are refused, other permissions are untouched, and the owner password lifts it.
+/// Table 22, bit 5 clear ("Copy or otherwise extract text and graphics", #568) no longer
+/// restricts anything: snapshots, exports, Save Image As and comparing all work.
 #[test]
-fn copy_restricted_documents_refuse_extraction_unless_opened_by_the_owner() {
+fn copy_restricted_documents_allow_extraction_without_the_owner_password() {
     let bytes = protected("", "owner", -1 ^ 0b1_0000); // everything but copying, no password to open
     let mut s = Session::new();
     let id = s.open("r.pdf", None, bytes.clone(), None).unwrap();
     let d = s.get(id).unwrap();
-    assert!(!d.allows_copying());
-    assert!(d.allows_printing() && d.allows_modification() && d.allows_assembly(), "only copying is withheld");
-    assert_eq!(d.check_copying(), Err(EditError::NotPermitted("copying text and images")));
-    assert!(d.page_image_file(0, 0).unwrap_err().contains("don't allow copying"));
+    assert!(d.allows_copying() && d.check_copying().is_ok());
+    assert!(!d.page_image_file(0, 0).unwrap_err().contains("allow"), "no image here, but not refused");
     let extracting = [
         "edit.snapshot",
         "export.image",
@@ -1577,73 +1574,34 @@ fn copy_restricted_documents_refuse_extraction_unless_opened_by_the_owner() {
         "export.all_images",
     ];
     let enabled = |s: &Session, id, c| commands::is_enabled(commands::command(c).unwrap(), s, Some(id));
-    for c in extracting {
-        assert!(!enabled(&s, id, c), "{c} is disabled");
-    }
-    assert!(enabled(&s, id, "edit.find") && enabled(&s, id, "a11y.check"), "searching and accessibility don't copy");
-    assert!(s.get(id).unwrap().autotag_preview(0).is_ok(), "like a11y.check, the auto-tag preview is allowed");
+    assert!(extracting.iter().all(|c| enabled(&s, id, c)));
     let oid = s.open("r.pdf", None, bytes, Some("owner")).unwrap();
-    assert!(s.get(oid).unwrap().allows_copying());
-    assert!(extracting.iter().all(|c| enabled(&s, oid, c)));
-    // Comparing reads both documents' text out, into the result, the report and the comments.
-    let refused = || Err(EditError::NotPermitted("copying text and images"));
-    assert_eq!((s.compare(id, oid).map(|_| ()), s.compare(oid, id).map(|_| ())), (refused(), refused()));
-    assert_eq!(s.compare_report(oid, id).map(|_| ()), refused());
-    assert!(s.compare(oid, oid).is_ok());
-    assert_eq!(s.mark_differences(id, oid).map(|_| ()), refused());
-    // Unencrypted documents allow everything.
-    let (s, plain) = session_with(1);
-    assert!(s.get(plain).unwrap().check_copying().is_ok() && extracting.iter().all(|c| enabled(&s, plain, c)));
+    assert!(s.compare(id, oid).is_ok() && s.compare_report(oid, id).is_ok() && s.mark_differences(id, oid).is_ok());
 }
 
-/// Table 22, bit 3 (#2669): a document that forbids printing disables Print up front instead
-/// of refusing once the dialog is confirmed. Low-resolution printing (bit 3 on, bit 12 off) is
-/// still printing, and the owner password lifts the restriction.
+/// Table 22, bit 3 clear (#2669) no longer restricts anything: Print is enabled without the
+/// owner password, as it is for low-resolution printing (bit 12 clear).
 #[test]
-fn print_restricted_documents_disable_print_unless_opened_by_the_owner() {
+fn print_restricted_documents_print_without_the_owner_password() {
     let enabled = |s: &Session, id, c| commands::is_enabled(commands::command(c).unwrap(), s, Some(id));
-    let bytes = protected("", "owner", -1 ^ 0b100);
     let mut s = Session::new();
-    let id = s.open("r.pdf", None, bytes.clone(), None).unwrap();
-    assert!(!s.get(id).unwrap().allows_printing());
-    assert!(!enabled(&s, id, "print.dialog"));
-    assert!(enabled(&s, id, "export.text"), "only printing is withheld");
-    let oid = s.open("r.pdf", None, bytes, Some("owner")).unwrap();
-    assert!(enabled(&s, oid, "print.dialog"), "the owner may print");
+    let id = s.open("r.pdf", None, protected("", "owner", -1 ^ 0b100), None).unwrap();
+    assert!(s.get(id).unwrap().allows_printing() && enabled(&s, id, "print.dialog"));
     let low = s.open("low.pdf", None, protected("", "owner", -1 ^ (1 << 11)), None).unwrap();
-    assert!(enabled(&s, low, "print.dialog"), "low-resolution printing is printing");
+    assert!(enabled(&s, low, "print.dialog"));
 }
 
-/// Table 22, bit 12 clear: printing is limited to a low-level representation. Whatever the
-/// settings ask for, the print-ready PDF carries each page as a picture of at most 150 dpi, with
-/// no text or vector artwork left; the owner password lifts the limit.
+/// Table 22, bit 12 clear (low-resolution printing only) no longer restricts anything: the
+/// pages themselves are printed, text included, without the owner password.
 #[test]
-fn low_resolution_printing_prints_pictures_of_at_most_150_dpi() {
-    let bytes = protected("", "owner", -1 ^ (1 << 11));
+fn low_resolution_printing_restriction_is_ignored() {
     let mut s = Session::new();
-    let low = s.open("low.pdf", None, bytes.clone(), None).unwrap();
-    let width = f64::from(s.get(low).unwrap().info.pages[0].width);
+    let low = s.open("low.pdf", None, protected("", "owner", -1 ^ (1 << 11)), None).unwrap();
     let actual = print::Settings { pages: vec![0], layout: print::Layout::Size(print::SizeMode::Actual), ..Default::default() };
-    for raster in [None, Some(print::Raster { dpi: 600.0, grayscale: false })] {
-        let printed = s.print_pdf(low, &print::Settings { raster, ..actual.clone() }).unwrap();
-        let mut s2 = Session::new();
-        let id2 = s2.open("print.pdf", None, Arc::new(printed.clone()), None).unwrap();
-        assert!(page_texts(&s2, id2).iter().all(|t| t.trim().is_empty()), "{raster:?}: no text is left");
-        let doc = pdfcraft_cos::Document::open(Arc::new(printed)).unwrap();
-        let widths: Vec<i64> = doc
-            .scan_objects()
-            .filter_map(|(_, o)| match &*o {
-                pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image") => st.dict.int(b"Width"),
-                _ => None,
-            })
-            .collect();
-        assert!(!widths.is_empty() && widths.iter().all(|&w| w as f64 <= width * 150.0 / 72.0 + 1.0), "{raster:?}: {widths:?} px for {width} pt");
-    }
-    let owner = s.open("low.pdf", None, bytes, Some("owner")).unwrap();
-    let printed = s.print_pdf(owner, &actual).unwrap();
+    let printed = s.print_pdf(low, &actual).unwrap();
     let mut s2 = Session::new();
     let id2 = s2.open("print.pdf", None, Arc::new(printed), None).unwrap();
-    assert!(page_texts(&s2, id2).iter().any(|t| !t.trim().is_empty()), "the owner prints the pages themselves");
+    assert!(page_texts(&s2, id2).iter().any(|t| !t.trim().is_empty()), "the pages themselves are printed");
 }
 
 /// A 100 × 400 pt page with one band per kind of thing that prints, top to bottom: page content
@@ -1675,11 +1633,11 @@ fn print_content_pdf() -> Vec<u8> {
     .into_bytes()
 }
 
-/// Low-resolution printing prints what the chosen content prints when the pages themselves are
-/// printed: form fields only leaves out the page content and every comment, the document alone
-/// leaves out the comments, and the document with stamps keeps only the stamps.
+/// A low-resolution-restricted document prints what the chosen content prints, opened with or
+/// without the owner password: form fields only leaves out the page content and every comment,
+/// the document alone leaves out the comments, and the document with stamps keeps only the stamps.
 #[test]
-fn low_resolution_printing_prints_only_the_chosen_content() {
+fn low_resolution_restricted_printing_prints_only_the_chosen_content() {
     let mut cos = pdfcraft_cos::Document::open(Arc::new(print_content_pdf())).unwrap();
     cos.set_encryption(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
@@ -1710,7 +1668,7 @@ fn low_resolution_printing_prints_only_the_chosen_content() {
             content,
             ..Default::default()
         };
-        for (id, how) in [(owner, "pages"), (low, "pictures")] {
+        for (id, how) in [(owner, "owner"), (low, "no password")] {
             let (w, h, rgba) = printed_pixels(s.print_pdf(id, &settings).unwrap());
             assert_eq!((w, h), (100, 400), "{content:?} as {how}");
             for (band, y, colour) in bands {
@@ -1725,18 +1683,17 @@ fn low_resolution_printing_prints_only_the_chosen_content() {
 
 #[test]
 fn the_permissions_password_unlocks_an_open_document() {
-    // Only a permissions password (#995, #1077): opens without asking. Changes are allowed,
-    // security changes aren't.
+    // Only a permissions password (#995, #1077): opens without asking, and nothing is
+    // restricted, security changes included. Entering it still opens the document as owner.
     let bytes = protected("", "owner", 0b1100);
     let mut s = Session::new();
     let id = s.open("r.pdf", None, bytes, None).unwrap();
     s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Before".into() }).unwrap();
-    assert!(!s.get(id).unwrap().allows_security_change());
-    assert!(matches!(s.apply(id, Edit::RemoveProtection), Err(EditError::NotPermitted(_))));
+    assert!(s.get(id).unwrap().allows_security_change() && !s.get(id).unwrap().can_unlock());
     for wrong in ["", "nope"] {
         assert_eq!(s.unlock(id, wrong), Err(EditError::WrongPassword), "{wrong:?}");
     }
-    assert!(!s.get(id).unwrap().allows_security_change());
+    assert!(!s.get(id).unwrap().security_summary().unwrap().owner);
     s.unlock(id, "owner").unwrap();
     let d = s.get(id).unwrap();
     assert!(d.allows_security_change() && d.security_summary().unwrap().owner);
@@ -1790,8 +1747,47 @@ fn combining_protected_files_is_refused_clearly() {
     let s = Session::new();
     let err = s.combine(&[("a.pdf".into(), protected("pw", "o", -1)), ("b.pdf".into(), Arc::new(fixture(1)))]).unwrap_err();
     assert_eq!(err, EditError::Source("a.pdf: it is password-protected".into()));
-    let err = s.combine(&[("c.pdf".into(), protected("", "o", 0b0100))]).unwrap_err();
-    assert!(matches!(err, EditError::Source(m) if m.contains("don't allow copying pages")));
+    // A permissions password alone doesn't stop combining.
+    assert!(s.combine(&[("c.pdf".into(), protected("", "o", 0b0100))]).is_ok());
+}
+
+/// Every algorithm: a document with only a permissions password and no permissions at all opens
+/// without a password, takes a comment, splits and extracts, and saves still encrypted with the
+/// same handler and `/P`.
+#[test]
+fn owner_password_restrictions_are_ignored_and_saves_stay_encrypted() {
+    for alg in [pdfcraft_cos::Algorithm::Rc4_128, pdfcraft_cos::Algorithm::Aes128, pdfcraft_cos::Algorithm::Aes256] {
+        let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(2))).unwrap();
+        doc.set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: alg,
+            user_password: "",
+            owner_password: "owner",
+            permissions: 0,
+            encrypt_metadata: true,
+            seed: [7; 32],
+        })
+        .unwrap();
+        let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+        let original = pdfcraft_cos::Document::open(bytes.clone()).unwrap();
+        let (p, method) = (original.security().unwrap().dict().p, s_method(&original));
+        let mut s = Session::new();
+        let id = s.open("r.pdf", None, bytes, None).unwrap_or_else(|e| panic!("{alg:?}: {e}"));
+        let shape = Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+        let note = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: "note".into(), author: "Test".into() };
+        s.apply(id, Edit::AddAnnotation(note)).unwrap_or_else(|e| panic!("{alg:?}: {e:?}"));
+        assert!(s.extract(id, &[0]).is_ok(), "{alg:?}: extract");
+        assert_eq!(s.split(id, &pdfcraft_organize::SplitBy::PageCount(1)).unwrap().len(), 2, "{alg:?}: split");
+        let saved = s.save_bytes(id).unwrap();
+        let reopened = pdfcraft_cos::Document::open(saved).unwrap();
+        let h = reopened.security().unwrap_or_else(|| panic!("{alg:?}: still encrypted"));
+        assert_eq!((h.dict().p, s_method(&reopened)), (p, method), "{alg:?}: same handler and /P");
+        assert_eq!(h.permissions().bits, p, "{alg:?}");
+    }
+}
+
+fn s_method(doc: &pdfcraft_cos::Document) -> (i64, i64, i64) {
+    let d = doc.security().unwrap().dict();
+    (d.v, d.r, d.length_bits)
 }
 
 #[test]
@@ -2076,10 +2072,11 @@ fn bookmarks_from_text_styles_refuse_one_style_for_two_levels() {
     }
 }
 
-/// CodeRabbit on #4560: bookmark titles from text styles are the document's text, so a document
-/// that forbids copying lists no styles and refuses the edit, as it refuses other extraction.
+/// CodeRabbit on #4560: bookmark titles from text styles are the document's text. A document
+/// whose permissions forbid copying no longer restricts this (owner-password restrictions are
+/// ignored): its styles are listed and the bookmarks are made without the owner password.
 #[test]
-fn bookmarks_from_text_styles_need_copying_permission() {
+fn bookmarks_from_text_styles_ignore_the_copying_restriction() {
     let mut doc = pdfcraft_cos::Document::open(Arc::new(styled_headings_fixture())).unwrap();
     doc.set_encryption(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
@@ -2092,15 +2089,11 @@ fn bookmarks_from_text_styles_need_copying_permission() {
     .unwrap();
     let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
     let mut s = Session::new();
-    let id = s.open("r.pdf", None, bytes.clone(), None).unwrap();
-    assert!(s.get(id).unwrap().allows_assembly() && !s.get(id).unwrap().allows_copying());
-    assert!(s.get(id).unwrap().text_styles().is_empty(), "no samples of text that may not be copied");
+    let id = s.open("r.pdf", None, bytes, None).unwrap();
+    assert!(s.get(id).unwrap().allows_assembly() && s.get(id).unwrap().allows_copying());
+    assert!(!s.get(id).unwrap().text_styles().is_empty());
     let style = text_style_bookmarks::TextStyle { font: "Helvetica-Bold".into(), size: 18.0, bold: true, italic: false };
-    let err = s.apply(id, Edit::BookmarksFromTextStyles { levels: vec![style.clone()] }).unwrap_err();
-    assert_eq!(err, EditError::NotPermitted("copying text and images"));
-    let owner = s.open("r.pdf", None, bytes, Some("owner")).unwrap();
-    assert!(!s.get(owner).unwrap().text_styles().is_empty());
-    assert!(s.apply(owner, Edit::BookmarksFromTextStyles { levels: vec![style] }).is_ok(), "the owner may");
+    assert!(s.apply(id, Edit::BookmarksFromTextStyles { levels: vec![style] }).is_ok());
 }
 
 /// CodeRabbit on #4560: two headings in one style in two columns, the right one a little lower,
@@ -2224,7 +2217,7 @@ fn highlight_multiplies_over_text() {
 }
 
 #[test]
-fn comment_permission_is_enforced() {
+fn comment_restriction_is_ignored() {
     let mut cos = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
     // Owner "own", empty user password, everything allowed except commenting (bit 6).
     let params = pdfcraft_cos::NewEncryption {
@@ -2239,8 +2232,7 @@ fn comment_permission_is_enforced() {
     let bytes = pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap();
     let mut s = Session::new();
     let id = s.open("locked.pdf", None, Arc::new(bytes), None).unwrap();
-    let err = s.apply(id, rect_comment(0, [10.0, 10.0, 50.0, 50.0])).unwrap_err();
-    assert_eq!(err, EditError::NotPermitted("comments"));
+    s.apply(id, rect_comment(0, [10.0, 10.0, 50.0, 50.0])).unwrap();
 }
 
 #[test]
@@ -2287,7 +2279,7 @@ fn protect_with_an_open_password_then_save_reopen_and_undo() {
 }
 
 #[test]
-fn permissions_password_restricts_others_but_not_this_session() {
+fn permissions_password_is_recorded_but_restricts_no_one() {
     let (mut s, id) = session_with(1);
     let p = Protection { printing: Printing::Low, changes: Changes::CommentFillSign, copy: false, ..protection(None, Some("boss")) };
     s.apply(id, Edit::Protect(p.clone())).unwrap();
@@ -2295,42 +2287,31 @@ fn permissions_password_restricts_others_but_not_this_session() {
     let saved = s.save_bytes(id).unwrap();
     s.mark_saved(id, saved.clone(), None).unwrap();
     assert!(s.get(id).unwrap().allows_modification(), "…also after saving (re-opened as owner)");
-    // Someone else opens it without a password: restricted as chosen.
+    // Someone else opens it without a password: the file says what was chosen, but nothing is
+    // restricted, removing security included.
     let mut s2 = Session::new();
     let id2 = s2.open("r.pdf", None, saved.clone(), None).unwrap();
+    let file = s2.get(id2).unwrap().security_summary().unwrap().permissions;
+    assert!(file.print() && !file.print_high_quality() && file.annotate() && file.fill_forms() && !file.copy() && !file.modify());
+    assert!(file.extract_for_accessibility());
     let perm = s2.get(id2).unwrap().permissions().unwrap();
-    assert!(perm.print() && !perm.print_high_quality() && perm.annotate() && perm.fill_forms() && !perm.copy() && !perm.modify());
-    assert!(perm.extract_for_accessibility());
-    assert!(!s2.get(id2).unwrap().allows_security_change());
-    assert_eq!(s2.apply(id2, Edit::RemoveProtection), Err(EditError::NotPermitted("changing security")));
-    assert!(s2.get(id2).unwrap().allows_annotation(), "commenting was allowed");
-    // The owner password lifts everything.
-    let id3 = s2.open("r.pdf", None, saved, Some("boss")).unwrap();
-    assert!(s2.get(id3).unwrap().allows_security_change());
+    assert!(perm.print_high_quality() && perm.copy() && perm.modify() && !perm.owner);
+    assert!(s2.get(id2).unwrap().allows_security_change());
+    s2.apply(id2, Edit::RemoveProtection).unwrap();
+    assert!(pdfcraft_cos::Document::open(s2.save_bytes(id2).unwrap()).unwrap().security().is_none());
 }
 
-/// Converting to PDF/A takes the encryption off (PDF/A forbids it), so on an encrypted document
-/// it needs the same rights as removing security, not just the right to make changes (#3921).
+/// Converting to PDF/A takes the encryption off (PDF/A forbids it), a change of security (#3921).
+/// Owner-password restrictions are ignored, so the open password alone allows it.
 #[test]
-fn convert_to_pdfa_needs_the_owners_rights_on_an_encrypted_document() {
+fn convert_to_pdfa_works_on_an_encrypted_document_without_the_owner_password() {
     let pdfa = || Edit::ConvertPdfA { level: pdfcraft_preflight::Level::A2b };
-    let refused = Err(EditError::NotPermitted("removing the encryption, which PDF/A forbids"));
     // Changes allowed; printing (bit 3) and copying (bit 5) withheld.
     let bytes = protected("pw", "owner", !((1 << 2) | (1 << 4)));
     let mut s = Session::new();
-    let id = s.open("x.pdf", None, bytes.clone(), Some("pw")).unwrap();
-    assert!(s.get(id).unwrap().allows_modification());
-    assert_eq!(s.apply(id, pdfa()), refused);
-    // Nor inside a batch.
-    let batch = Edit::Batch { label: "x".into(), edits: vec![Edit::RotatePages { pages: vec![0], degrees: 90 }, pdfa()] };
-    assert_eq!(s.apply(id, batch), refused);
-    // Nothing was applied: no undo step, and saving gives back the encrypted original.
-    assert!(s.get(id).unwrap().can_undo().is_none());
-    assert_eq!(s.save_bytes(id).unwrap().as_slice(), bytes.as_slice());
-    // The owner's password allows it, and the result is no longer encrypted.
-    let id2 = s.open("x.pdf", None, bytes, Some("owner")).unwrap();
-    s.apply(id2, pdfa()).unwrap();
-    let saved = s.save_bytes(id2).unwrap();
+    let id = s.open("x.pdf", None, bytes, Some("pw")).unwrap();
+    s.apply(id, pdfa()).unwrap();
+    let saved = s.save_bytes(id).unwrap();
     assert!(pdfcraft_cos::Document::open(saved).unwrap().trailer().get(b"Encrypt").is_none());
     // An unencrypted document needs nothing more.
     let (mut s, id) = session_with(1);
@@ -2346,17 +2327,15 @@ fn combine_source_check_says_why_a_file_cannot_be_combined() {
     let p = Protection { changes: Changes::None, ..protection(None, Some("boss")) };
     s.apply(id, Edit::Protect(p)).unwrap();
     let locked = s.save_bytes(id).unwrap();
-    assert_eq!(crate::combine_source_check(&locked, None), Err(crate::SourceProblem::NotPermitted));
+    assert_eq!(crate::combine_source_check(&locked, None), Ok(()), "the permissions password restricts nothing");
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::Protect(protection(Some("pw"), Some("owner")))).unwrap();
     let secret = s.save_bytes(id).unwrap();
     assert_eq!(crate::combine_source_check(&secret, None), Err(crate::SourceProblem::Password));
     assert_eq!(crate::combine_source_check(&secret, Some("nope")), Err(crate::SourceProblem::WrongPassword));
-    // Its open password reads it, but its permissions withhold assembling pages: the owner's
-    // password allows it.
-    assert_eq!(crate::combine_source_check(&secret, Some("pw")), Err(crate::SourceProblem::NotPermitted));
+    // Its open password reads it; its permissions are ignored.
+    assert_eq!(crate::combine_source_check(&secret, Some("pw")), Ok(()));
     assert_eq!(crate::combine_source_check(&secret, Some("owner")), Ok(()));
-    // The permissions password lifts the restriction on copying pages.
     assert_eq!(crate::combine_source_check(&locked, Some("boss")), Ok(()));
     // Combining with the passwords: the result opens without any.
     let s = Session::new();
@@ -3259,7 +3238,7 @@ fn printing_lays_out_sheets_that_render() {
     assert_eq!(s2.get(id2).unwrap().info.pages.len(), 2, "four pages, two per sheet");
     let texts = page_texts(&s2, id2);
     assert!(texts[0].contains("Page 2") && texts[0].contains("Page 3") && texts[1].contains("Page 5"), "{texts:?}");
-    // Printing honours the permissions.
+    // Permissions that forbid printing are ignored: the open password alone prints.
     let p =
         Protection { open_password: Some("pw".into()), permissions_password: Some("owner".into()), printing: Printing::None, ..Default::default() };
     let (mut s3, id3) = session_with(1);
@@ -3267,7 +3246,7 @@ fn printing_lays_out_sheets_that_render() {
     let saved = s3.save_bytes(id3).unwrap();
     let mut s4 = Session::new();
     let id4 = s4.open("locked.pdf", None, saved, Some("pw")).unwrap();
-    assert_eq!(s4.print_pdf(id4, &print::Settings { pages: vec![0], ..Default::default() }), Err(EditError::NotPermitted("printing")));
+    assert!(s4.print_pdf(id4, &print::Settings { pages: vec![0], ..Default::default() }).is_ok());
 }
 
 /// A one-page document whose red square is in a layer; `off` switches the layer off by default.
@@ -3956,7 +3935,7 @@ fn flattening_fill_and_sign_does_nothing_when_there_are_none() {
 }
 
 #[test]
-fn flattening_fill_and_sign_is_refused_without_permission_to_change() {
+fn flattening_fill_and_sign_ignores_the_change_restriction() {
     let (mut s, id) = session_with(1);
     s.apply(id, fill_item(Shape::Typewriter { rect: [20.0, 200.0, 120.0, 220.0], font_size: 10.0 }, "Hello")).unwrap();
     let p = Protection { printing: Printing::Low, changes: Changes::CommentFillSign, copy: false, ..protection(None, Some("boss")) };
@@ -3964,11 +3943,8 @@ fn flattening_fill_and_sign_is_refused_without_permission_to_change() {
     let saved = s.save_bytes(id).unwrap();
     let mut other = Session::new();
     let id2 = other.open("locked.pdf", None, saved, None).unwrap();
-    let before = other.get(id2).unwrap().bytes.clone();
-    assert_eq!(other.apply(id2, Edit::FlattenFillSign), Err(EditError::NotPermitted("changes to the document")));
-    assert_eq!(other.get(id2).unwrap().bytes, before);
-    assert!(!other.get(id2).unwrap().dirty);
-    assert!(comment_text(&other, id2).contains(&"Hello".to_string()));
+    other.apply(id2, Edit::FlattenFillSign).unwrap();
+    assert!(other.get(id2).unwrap().dirty);
 }
 
 #[test]
@@ -7803,7 +7779,7 @@ fn failed_group_moves_preserve_generation_dirty_state_and_redo_history() {
 }
 
 #[test]
-fn group_move_respects_modify_permission_and_display_coordinate_rotation() {
+fn group_move_ignores_the_modify_restriction_and_respects_display_coordinate_rotation() {
     for rotation in [0, 90, 180, 270] {
         let (mut s, id) = session_with(1);
         s.apply(id, Edit::RotatePages { pages: vec![0], degrees: rotation }).unwrap();
@@ -7823,9 +7799,9 @@ fn group_move_respects_modify_permission_and_display_coordinate_rotation() {
     let id = reader.open("restricted.pdf", None, bytes, None).unwrap();
     let objects = reader.get(id).unwrap().editable_objects(0).unwrap().iter().map(|o| o.target).collect();
     let generation = reader.get(id).unwrap().edit_generation();
-    assert!(reader.apply(id, Edit::MoveObjects { page: 0, objects, offset: [10.0, 0.0] }).is_err());
+    reader.apply(id, Edit::MoveObjects { page: 0, objects, offset: [10.0, 0.0] }).unwrap();
     let doc = reader.get(id).unwrap();
-    assert!(!doc.dirty && doc.can_undo().is_none() && doc.edit_generation() == generation);
+    assert!(doc.dirty && doc.edit_generation() != generation, "no owner password needed");
 }
 
 #[test]

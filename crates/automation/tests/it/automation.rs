@@ -2437,81 +2437,38 @@ fn protecting_through_tools() {
     );
     assert!(!r.to_string().contains("boss"), "passwords are never echoed");
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "locked.pdf" }));
-    // Another session: the open password is required, and the restrictions hold.
+    // Another session: the open password is required; the permissions password's restrictions
+    // are ignored, so everything works with the open password alone, removing security included.
     let mut b = auto(&dir);
     assert!(matches!(b.call("doc_open", &json!({ "path": "locked.pdf" })), Err(ToolError::Failed(_))));
     let re = ok(&mut b, "doc_open", json!({ "path": "locked.pdf", "password": "open" }))["doc"].as_u64().unwrap();
-    assert!(matches!(b.call("page_delete", &json!({ "doc": re, "pages": [1] })), Err(ToolError::Failed(_))));
-    assert!(matches!(b.call("doc_unprotect", &json!({ "doc": re })), Err(ToolError::Failed(_))));
+    assert_eq!(ok(&mut b, "doc_info", json!({ "doc": re }))["security"]["copy"], false, "the file's own settings are still reported");
+    assert!(ok(&mut b, "text_extract", json!({ "doc": re }))["pages"][0]["text"].as_str().is_some_and(|t| t.contains("Page")));
     ok(&mut b, "comment_add", json!({ "doc": re, "page": 1, "type": "note", "at": [10, 10], "contents": "allowed" }));
-    // Copying wasn't allowed either (#568): no text or images come out, though search works.
-    for (tool, args) in [
-        ("text_extract", json!({ "doc": re })),
-        ("text_word_count", json!({ "doc": re })),
-        ("text_paragraphs", json!({ "doc": re, "page": 1 })),
-        ("doc_export_text", json!({ "doc": re, "path": "out.txt" })),
-        ("doc_export_images", json!({ "doc": re, "folder": "pages" })),
-        ("doc_export_all_images", json!({ "doc": re, "folder": "images" })),
-        ("doc_export_office", json!({ "doc": re, "path": "out.docx" })),
-    ] {
-        match b.call(tool, &args) {
-            Err(ToolError::Failed(m)) => assert!(m.contains("don't allow copying"), "{tool}: {m}"),
-            other => panic!("{tool} is refused: {other:?}"),
-        }
-    }
-    assert!(!dir.join("out.txt").exists() && !dir.join("pages").exists() && !dir.join("out.docx").exists());
-    assert_eq!(ok(&mut b, "text_find", json!({ "doc": re, "query": "Page" }))["count"], 3);
-    // With the permissions password everything is possible, including removing security.
-    let owner = ok(&mut b, "doc_open", json!({ "path": "locked.pdf", "password": "boss" }))["doc"].as_u64().unwrap();
-    assert!(ok(&mut b, "text_extract", json!({ "doc": owner }))["pages"][0]["text"].as_str().is_some_and(|t| t.contains("Page")));
-    assert_eq!(ok(&mut b, "doc_unprotect", json!({ "doc": owner }))["security"]["protected"], false);
-    ok(&mut b, "doc_save", json!({ "doc": owner, "path": "open.pdf" }));
+    ok(&mut b, "page_delete", json!({ "doc": re, "pages": [1] }));
+    assert_eq!(ok(&mut b, "doc_unprotect", json!({ "doc": re }))["security"]["protected"], false);
+    ok(&mut b, "doc_save", json!({ "doc": re, "path": "open.pdf" }));
     let mut c = auto(&dir);
     ok(&mut c, "doc_open", json!({ "path": "open.pdf" }));
 }
 
-/// A document that allows changes but not copying: the tools that return a page's text refuse,
-/// or leave the text out where the tool also changes the page (a restyled paragraph, recognized
-/// words).
+/// A document that allows changes but not copying: copying is not restricted (the permissions
+/// password's restrictions are ignored), so the text tools return the page's text.
 #[test]
-fn copy_restricted_text_stays_in_the_document() {
+fn copy_restricted_text_is_returned() {
     let dir = workdir("copy-restricted-text");
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
-    let locked = json!({ "open_password": "open", "permissions_password": "boss", "changes": "any-except-extract" });
-    let mut protect = locked.clone();
-    protect["doc"] = json!(doc);
-    ok(&mut a, "doc_protect", protect);
+    ok(&mut a, "doc_protect", json!({ "doc": doc, "open_password": "open", "permissions_password": "boss", "changes": "any-except-extract" }));
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "locked.pdf" }));
     let re = ok(&mut a, "doc_open", json!({ "path": "locked.pdf", "password": "open" }))["doc"].as_u64().unwrap();
-    match a.call("text_lines", &json!({ "doc": re, "page": 1 })) {
-        Err(ToolError::Failed(m)) => assert!(m.contains("don't allow copying"), "{m}"),
-        other => panic!("text_lines is refused: {other:?}"),
-    }
-    let restyled = ok(&mut a, "text_edit", json!({ "doc": re, "page": 1, "paragraph": 1, "size": 30 }));
-    assert!(!restyled.to_string().contains("Page"), "{restyled}");
-    if ok(&mut a, "ocr_status", json!({}))["available"] != true {
-        eprintln!("skipped the OCR part: OCR models not installed");
-        return;
-    }
-    let text = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Recognised words stay private" }))["doc"].as_u64().unwrap();
-    ok(&mut a, "doc_export_images", json!({ "doc": text, "folder": "scan", "dpi": 150, "pages": [1] }));
-    let png = std::fs::read_dir(dir.join("scan")).unwrap().next().unwrap().unwrap().path();
-    let scan = ok(&mut a, "doc_create", json!({ "from": "images", "paths": [png.to_string_lossy()] }))["doc"].as_u64().unwrap();
-    let mut protect = locked;
-    protect["doc"] = json!(scan);
-    ok(&mut a, "doc_protect", protect);
-    ok(&mut a, "doc_save", json!({ "doc": scan, "path": "scan.pdf" }));
-    let scan = ok(&mut a, "doc_open", json!({ "path": "scan.pdf", "password": "open" }))["doc"].as_u64().unwrap();
-    let r = ok(&mut a, "ocr_recognize", json!({ "doc": scan }));
-    assert!(r["words"].as_u64().unwrap() >= 3, "{r}");
-    assert!(r["pages"][0].get("text").is_none() && !r.to_string().to_lowercase().contains("private"), "{r}");
+    assert!(ok(&mut a, "text_lines", json!({ "doc": re, "page": 1 })).to_string().contains("Page"));
 }
 
 /// A form secured with "fill-sign" changes and no open password (how secured forms are usually
 /// distributed): its existing signature field can be signed without the permissions password,
 /// the update keeps the encryption, and the signature validates after reopening. A new field
-/// needs the permissions password.
+/// needs no permissions password either (its restrictions are ignored).
 #[test]
 fn signing_an_encrypted_form_through_tools() {
     let dir = workdir("sign-encrypted");
@@ -2527,13 +2484,11 @@ fn signing_an_encrypted_form_through_tools() {
     let mut b = auto(&dir);
     let form = ok(&mut b, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
     assert_eq!(ok(&mut b, "doc_info", json!({ "doc": form }))["security"]["protected"], true);
-    match b.call(
+    ok(
+        &mut b,
         "sign_document",
-        &json!({ "doc": form, "id": "ada.p12", "password": "secret12", "page": 1, "rect": [200, 200, 380, 250], "out": "new.pdf" }),
-    ) {
-        Err(ToolError::Failed(m)) => assert!(m.contains("adding new signature fields"), "{m}"),
-        other => panic!("a new field needs the permissions password: {other:?}"),
-    }
+        json!({ "doc": form, "id": "ada.p12", "password": "secret12", "page": 1, "rect": [200, 200, 380, 250], "out": "new.pdf" }),
+    );
     let r = ok(&mut b, "sign_document", json!({ "doc": form, "id": "ada.p12", "password": "secret12", "field": field, "out": "signed.pdf" }));
     assert_eq!((r["signature"]["signer"].as_str(), r["signature"]["status"].as_str()), (Some("Ada Lovelace"), Some("unknown")));
     let original = std::fs::read(dir.join("form.pdf")).unwrap();
@@ -2552,7 +2507,7 @@ fn combine_opens_protected_files_with_their_passwords() {
     let dir = workdir("combine-passwords");
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
-    // Opens with "open"; only "boss" may assemble pages.
+    // Opens with "open"; "boss" restricts assembling pages, a restriction that is ignored.
     ok(&mut a, "doc_protect", json!({ "doc": doc, "open_password": "open", "permissions_password": "boss", "changes": "none" }));
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "locked.pdf" }));
     let combine = |a: &mut Automation, passwords: Value| {
@@ -2565,7 +2520,7 @@ fn combine_opens_protected_files_with_their_passwords() {
     };
     assert!(err(combine(&mut a, Value::Null)).contains("password-protected"));
     assert!(err(combine(&mut a, json!(["wrong", null]))).contains("password is wrong"));
-    assert!(err(combine(&mut a, json!(["open", null]))).contains("don't allow copying pages"));
+    assert!(combine(&mut a, json!(["open", null])).is_ok(), "the open password is enough");
     assert!(matches!(combine(&mut a, json!(["boss"])), Err(ToolError::InvalidArgs(_))), "one per path");
     let done = ok(&mut a, "doc_combine", json!({ "paths": ["locked.pdf", "b.pdf"], "passwords": ["boss", null], "open": true }));
     assert!(!done.to_string().contains("boss"), "passwords are never echoed");
@@ -2860,7 +2815,7 @@ fn headers_watermarks_and_backgrounds_through_tools() {
 }
 
 #[test]
-fn bates_numbers_continue_across_files_and_report_preflight_and_permission_failures() {
+fn bates_numbers_continue_across_files_and_report_preflight_failures() {
     let dir = workdir("bates-multi");
     let files = json!([
         {"input":"b.pdf","output":"b-numbered.pdf"},
@@ -2919,12 +2874,11 @@ fn bates_numbers_continue_across_files_and_report_preflight_and_permission_failu
             {"input":"locked.pdf","output":"locked-numbered.pdf","password":"open"}
         ]}),
     );
-    assert_eq!(result["completed"], 1);
-    assert_eq!(result["failed"], 1);
+    // The permissions password restricts nothing: the open password alone numbers it.
+    assert_eq!((result["completed"].as_u64(), result["failed"].as_u64()), (Some(2), Some(0)), "{result}");
     assert_eq!(result["files"][1]["first"], 3);
-    assert!(result["files"][1]["error"].as_str().unwrap().contains("owner password"), "{result}");
     assert!(dir.join("partial-numbered.pdf").exists());
-    assert!(!dir.join("locked-numbered.pdf").exists());
+    assert!(dir.join("locked-numbered.pdf").exists());
 }
 
 #[test]
@@ -5212,7 +5166,7 @@ fn copying_added_content_through_tools() {
     let twice: Vec<f64> = from["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() + 36.0).collect();
     assert_eq!(r["rect"], json!(twice));
 
-    // A document that doesn't allow copying keeps its content in, even with changes allowed.
+    // A document that doesn't allow copying: the restriction is ignored, so its content copies.
     let mut cos = pdfcraft_cos::Document::open(std::sync::Arc::new(fixture(1))).unwrap();
     cos.set_encryption(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
@@ -5227,10 +5181,9 @@ fn copying_added_content_through_tools() {
     let locked = ok(&mut a, "doc_open", json!({ "path": "no-copy.pdf" }))["doc"].as_u64().unwrap();
     ok(&mut a, "page_add_text", json!({ "doc": locked, "page": 1, "text": "Secret", "at": [20, 20], "width": 100 }));
     for to in [locked, other] {
-        let refused = a.call("content_copy", &json!({ "doc": locked, "page": 1, "index": 1, "to_doc": to }));
-        assert!(matches!(&refused, Err(ToolError::Failed(m)) if m.contains("copying")), "{refused:?}");
+        ok(&mut a, "content_copy", json!({ "doc": locked, "page": 1, "index": 1, "to_doc": to }));
     }
-    assert_eq!(ok(&mut a, "content_list", json!({ "doc": locked }))["count"], 1);
+    assert_eq!(ok(&mut a, "content_list", json!({ "doc": locked }))["count"], 2);
 }
 
 /// An out-of-range `index` (including `i64::MIN`, which overflowed `index - 1`) is a readable

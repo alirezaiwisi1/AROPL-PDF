@@ -123,15 +123,25 @@ class ViewerGeometryTest {
     }
 
     @Test
-    fun zoomedOutPagesRenderAtHalfScale() {
+    fun zoomedOutPagesRenderAtTheScreensOwnPixels() {
         val s = state(List(20) { letter })
         val full = s.requests(1, 100f).first()
         assertEquals(0, full.key.level)
-        s.zoomTo(0.3f, Offset(540f, 700f))
-        val out = s.requests(1, 100f)
-        assertTrue(out.isNotEmpty())
-        assertTrue(out.all { it.key.level == ViewerState.LOWRES_LEVEL && it.tile == null })
-        assertEquals(full.scale * 0.5f, out.first().scale, 0.001f)
+        for (z in listOf(0.95f, 0.8f, 0.6f, 0.45f, 0.3f, 0.25f)) {
+            s.zoomTo(z, Offset(540f, 700f))
+            val out = s.requests(1, 100f)
+            assertTrue(out.isNotEmpty())
+            assertTrue(out.all { it.key.level == s.baseLevel() && it.tile == null })
+            // never fewer pixels than the screen shows (stretched up, blurred), at most a half octave more
+            val k = out.first().scale / (full.scale * s.zoom)
+            assertTrue("zoom $z: $k", k >= 0.999f && k < ViewerState.LEVEL_STEP + 0.001f)
+        }
+        // at fit-width and just past it, whole pages at fit-width's pixels; further in, tiles
+        s.zoomTo(1f, Offset(540f, 700f))
+        assertEquals(0, s.baseLevel())
+        assertEquals(0, s.detailLevel())
+        s.zoomTo(1.1f, Offset(540f, 700f))
+        assertEquals(1, s.detailLevel())
     }
 
     @Test
@@ -296,5 +306,46 @@ class ViewerGeometryTest {
         } finally {
             java.util.Locale.setDefault(before)
         }
+    }
+
+    /**
+     * Deep zoom on a small page (scale 4.2 px/pt, density 2, so the 16 dp cap is 32 px/pt): the
+     * tiles the canvas looks up are the ones requested, at the same scale (#T1: drawing used a cap
+     * four times the requests' and looked tiles up at the wrong scale).
+     */
+    @Test
+    fun drawnTilesAreTheRequestedOnes() {
+        val s = state(listOf(PageSize(1080f / 4.2f, 400f)))
+        s.zoomTo(10f, Offset(540f, 300f))
+        val cap = 16f * 2f
+        val level = s.detailLevel()
+        val requested = s.requests(7L, cap).map { it.key }.filter { !it.isBase }.toSet()
+        val drawn = s.tileKeysOnScreen(0, 7L, level, cap).toSet()
+        assertTrue(drawn.isNotEmpty())
+        assertEquals(requested, drawn)
+        assertTrue(drawn.all { it.scale == s.levelScale(0, level, cap) })
+    }
+
+    /** A new layout (rotation, split screen) asks for new pixels: the scale is part of the key. */
+    @Test
+    fun aNewLayoutAsksForNewPixels() {
+        val s = state(listOf(letter))
+        val before = s.baseKey(0, 1L, 0, 32f)
+        s.setViewport(2000f, 1080f)
+        val after = s.baseKey(0, 1L, 0, 32f)
+        assertTrue(before != after)
+        assertEquals(s.requests(1L, 32f).first().key, after)
+    }
+
+    /** A pinch-out keeps whole pages at their level until the fingers lift. */
+    @Test
+    fun aPinchOutRerendersWhenItEnds() {
+        val s = state(List(20) { letter })
+        val start = s.baseLevel()
+        s.pinch(true)
+        s.zoomTo(0.3f, Offset(540f, 1000f))
+        assertEquals(start, s.baseLevel())
+        s.pinch(false)
+        assertTrue(s.baseLevel() < start)
     }
 }

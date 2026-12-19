@@ -115,6 +115,18 @@ fun MoreSheet(vm: AppViewModel, doc: OpenDocument) {
             // not in the reference: Extra Features adds it (#55)
             if (vm.propertiesInMenu) SheetRow(LucideIcons.Info, stringResource(R.string.sheet_properties), { ctl.sheet = ViewerSheet.Properties }, chevron = true)
             SheetRow(LucideIcons.Glasses, stringResource(R.string.sheet_view_settings), { ctl.sheet = ViewerSheet.ViewSettings }, chevron = true)
+            // Veil, the smart dark mode: for the document, and for the page in view on its own
+            val veil = ctl.veil
+            SheetRow(LucideIcons.Moon, stringResource(R.string.sheet_dark_mode), { close(); vm.setVeil(doc, !veil.on) }) {
+                PdfSwitch(veil.on, { close(); vm.setVeil(doc, it) })
+            }
+            if (!vm.readingMode) {
+                val page = doc.viewer.currentPage
+                val nativeDark = doc.images.latestBase(page)?.nativeDark == true
+                SheetRow(LucideIcons.Contrast, stringResource(R.string.sheet_dark_page, page + 1), { close(); veil.flip(page, nativeDark) }) {
+                    PdfSwitch(veil.dark(page, nativeDark), { close(); veil.flip(page, nativeDark) })
+                }
+            }
             SheetRow(LucideIcons.LayoutGrid, stringResource(R.string.sheet_pages), { close(); ctl.pagesOpen = true }, chevron = true)
             if (doc.info.attachments > 0u) SheetRow(LucideIcons.Paperclip, stringResource(R.string.sheet_attachments), { ctl.sheet = ViewerSheet.Attachments }, chevron = true)
             SheetRow(LucideIcons.Bookmark, stringResource(R.string.sheet_bookmarks_contents), { ctl.sheet = ViewerSheet.Bookmarks }, chevron = true)
@@ -249,7 +261,7 @@ internal fun modifiedLabel(t: Long, yesterday: String, now: Long = System.curren
 
 /**
  * View settings: Continuous, Single page, Reading Mode, Two pages and Two pages with cover page
- * (on a tablet, or a phone that Extra Features lets have them), then the Night Mode switch.
+ * (on a tablet, or a phone that Extra Features lets have them).
  */
 @Composable
 fun ViewSettingsSheet(vm: AppViewModel, doc: OpenDocument) {
@@ -277,10 +289,6 @@ fun ViewSettingsSheet(vm: AppViewModel, doc: OpenDocument) {
                 vm.setPageMode(doc, PageMode.Continuous, Spread.TwoPagesCover)
                 ctl.sheet = ViewerSheet.None
             }, checked = doc.viewer.spread == Spread.TwoPagesCover && !vm.readingMode)
-        }
-        GroupDivider()
-        SheetRow(LucideIcons.Moon, stringResource(R.string.sheet_night_mode), { vm.setNightMode(doc, !ctl.nightMode); ctl.sheet = ViewerSheet.None }) {
-            PdfSwitch(ctl.nightMode, { vm.setNightMode(doc, it); ctl.sheet = ViewerSheet.None })
         }
         Spacer(Modifier.height(24.dp))
     }

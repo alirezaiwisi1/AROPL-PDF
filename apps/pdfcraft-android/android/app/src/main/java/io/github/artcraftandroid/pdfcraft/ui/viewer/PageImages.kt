@@ -18,14 +18,19 @@ import kotlinx.coroutines.withContext
 
 /**
  * What to draw: a whole page at the zoom-1 scale ([tile] null), or one tile of it at a deeper
- * zoom level. [gen] is the document's edit generation, so an edit asks for new pixels.
+ * zoom level. [gen] is the document's edit generation, so an edit asks for new pixels; [scale]
+ * is the render scale (pixels per point), so a new layout (rotation, split screen, two pages)
+ * asks for new pixels too instead of stretching or misplacing the old ones.
  */
-data class ImageKey(val page: Int, val gen: Long, val level: Int, val tile: Int = -1) {
+data class ImageKey(val page: Int, val gen: Long, val level: Int, val tile: Int = -1, val scale: Float = 0f) {
     val isBase get() = tile < 0
 }
 
-/** A rendered image and where it goes: a page, or a tile's rectangle in device pixels at its scale. */
-class PageImage(val key: ImageKey, val bitmap: ImageBitmap, val scale: Float, val x: Int, val y: Int) {
+/**
+ * A rendered image and where it goes: a page, or a tile's rectangle in device pixels at its scale.
+ * [nativeDark]: a whole page whose pixels are dark already (Veil leaves it as it is).
+ */
+class PageImage(val key: ImageKey, val bitmap: ImageBitmap, val scale: Float, val x: Int, val y: Int, val nativeDark: Boolean = false) {
     val bytes: Int get() = bitmap.width * bitmap.height * 4
 }
 
@@ -63,7 +68,8 @@ class PageImages(
     private val job = SupervisorJob(scope.coroutineContext[Job])
 
     init {
-        repeat(workers) { scope.launch(job) { work() } }
+        val workScope = CoroutineScope(scope.coroutineContext + job)
+        repeat(workers) { workScope.launch { work() } }
     }
 
     /** Stop the workers and drop the images (the document closed). */
@@ -74,7 +80,11 @@ class PageImages(
 
     /** The images the view wants now, most wanted first. */
     fun want(requests: List<ImageRequest>) {
-        synchronized(lock) { wanted = requests }
+        synchronized(lock) {
+            // a new view tries again what failed before (a failure may have been passing)
+            if (requests.map { it.key } != wanted.map { it.key }) failed.clear()
+            wanted = requests
+        }
         signal.trySend(Unit)
     }
 
@@ -90,6 +100,9 @@ class PageImages(
         failed.clear()
         bytes = 0
     }
+
+    /** Drop everything but the whole pages in view (the app went to the background, or memory is short). */
+    fun trimToView() = synchronized(lock) { trim(wanted.filter { it.key.isBase }.mapTo(HashSet()) { it.key }) }
 
     /** Drop everything but what is on screen (the system is short of memory). */
     fun trim(keep: Set<ImageKey>) = synchronized(lock) {
@@ -120,10 +133,21 @@ class PageImages(
             val image = try {
                 withContext(engine.renders) {
                     val img = engine.session.renderPage(doc, r.key.page.toUInt(), r.scale, r.tile)
-                    PageImage(r.key, img.toBitmap().asImageBitmap(), r.scale, r.tile?.x?.toInt() ?: 0, r.tile?.y?.toInt() ?: 0)
+                    val dark = r.tile == null && meanLuminance(img.rgba, img.width.toInt(), img.height.toInt()) < NATIVE_DARK
+                    PageImage(r.key, img.toBitmap().asImageBitmap(), r.scale, r.tile?.x?.toInt() ?: 0, r.tile?.y?.toInt() ?: 0, dark)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // the document closed: not a failure
+                synchronized(lock) { inFlight.remove(r.key) }
+                throw e
             } catch (e: Exception) {
                 Log.w("PdfCraft", "render of ${r.key} failed: ${e.message}")
+                synchronized(lock) { failed.add(r.key) }
+                null
+            } catch (e: OutOfMemoryError) {
+                // free the images not in view; this one is tried again when the view changes
+                Log.w("PdfCraft", "render of ${r.key} ran out of memory")
+                trimToView()
                 synchronized(lock) { failed.add(r.key) }
                 null
             } finally {

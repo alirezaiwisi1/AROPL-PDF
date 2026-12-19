@@ -244,7 +244,7 @@ class DocumentFiles(private val context: Context) {
         val values = android.content.ContentValues().apply {
             put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/PdfCraft")
+            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/DocCraft")
         }
         val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error(context.getString(R.string.files_error_save_image))
         resolver.openOutputStream(uri).use { out ->
@@ -275,7 +275,8 @@ class DocumentFiles(private val context: Context) {
             return if (clean.lowercase().endsWith(".pdf")) clean else "$clean.pdf"
         }
 
-        private fun sha(s: String): String =
+        /** The first 12 bytes of [s]'s SHA-256, in hex: a file name for it. */
+        fun sha(s: String): String =
             MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
     }
 }

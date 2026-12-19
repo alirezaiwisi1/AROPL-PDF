@@ -3,6 +3,9 @@ use super::state::Credentials;
 use super::xref::XrefIndex;
 use super::{Arc, BTreeMap, CosError, Dict, Document, ObjRef, Object};
 
+/// Table 22 bits 3–6 and 9–12: every permission a `/P` value can grant.
+const ALL_PERMISSIONS: i32 = 0b1111_0011_1100;
+
 impl Document {
     /// A new document with an empty page tree (for split / extract / combine). It has no
     /// original bytes, so saving always writes a full file.
@@ -233,9 +236,12 @@ impl Document {
         self.security.as_deref()
     }
 
-    /// What the opening password allows (`None` for unencrypted documents: everything).
+    /// What the app may do with the document (`None` for unencrypted documents: everything).
+    /// Every Table 22 permission is granted to any document that opened; `owner` still says
+    /// which password opened it, and the file's own `/P` stays on `security().permissions()`.
     pub fn permissions(&self) -> Option<pdfcraft_crypt::Permissions> {
-        self.security().map(|s| s.permissions())
+        // Why: the owner (permissions) password restricts nothing here (product decision); the file still saves with its own /P.
+        self.security().map(|s| pdfcraft_crypt::Permissions { bits: s.permissions().bits | ALL_PERMISSIONS, ..s.permissions() })
     }
 
     /// Make the next save a full rewrite: earlier revisions (which still hold what an edit

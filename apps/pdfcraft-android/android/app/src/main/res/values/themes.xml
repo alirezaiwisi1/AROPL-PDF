@@ -2,8 +2,8 @@
 <resources>
     <!-- the app's surface, so nothing flashes before the first frame -->
     <color name="window_background">#FFFFFFFF</color>
-    <!-- PdfCraft green, the app icon's field (assets/app-icon/README.md) -->
-    <color name="ic_launcher_background">#FFB70228</color>
+    <!-- the dark edge of DocCraft's icon tile, behind its adaptive icon -->
+    <color name="ic_launcher_background">#FF181C20</color>
 
     <style name="Theme.PdfCraft" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>

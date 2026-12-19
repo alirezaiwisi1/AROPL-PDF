@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package io.github.artcraftandroid.pdfcraft.ui.viewer
 
 import android.app.Activity
@@ -16,11 +18,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -32,10 +35,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.magnifier
@@ -92,23 +97,25 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
 
     // The system bars go with the viewer's bars.
     val statusBar = vm.statusBarInDocuments
-    DisposableEffect(ctl.barsVisible, statusBar, c.dark) {
-        val window = (context as? Activity)?.window
-        if (window != null) {
-            val insets = WindowCompat.getInsetsController(window, view)
-            insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            // the status bar stays hidden in the viewer (a black band where the camera is), as the
-            // reference's, unless Extra Features shows it with the bars; the navigation bar comes and
-            // goes with the viewer's bars
-            if (statusBar && ctl.barsVisible) insets.show(WindowInsetsCompat.Type.statusBars()) else insets.hide(WindowInsetsCompat.Type.statusBars())
-            if (ctl.barsVisible) insets.show(WindowInsetsCompat.Type.navigationBars()) else insets.hide(WindowInsetsCompat.Type.navigationBars())
-            // light status icons on the black band, as the reference has in both themes; shown, they
-            // sit on the top bar's colour
-            insets.isAppearanceLightStatusBars = statusBar && !c.dark
-            insets.isAppearanceLightNavigationBars = !c.dark
-        }
+    LaunchedEffect(ctl.barsVisible, statusBar, c.dark) {
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        val insets = WindowCompat.getInsetsController(window, view)
+        insets.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        // the status bar stays hidden in the viewer (a black band where the camera is), as the
+        // reference's, unless Extra Features shows it with the bars; the navigation bar comes and
+        // goes with the viewer's bars
+        if (statusBar && ctl.barsVisible) insets.show(WindowInsetsCompat.Type.statusBars()) else insets.hide(WindowInsetsCompat.Type.statusBars())
+        if (ctl.barsVisible) insets.show(WindowInsetsCompat.Type.navigationBars()) else insets.hide(WindowInsetsCompat.Type.navigationBars())
+        // light status icons on the black band, as the reference has in both themes; shown, they
+        // sit on the top bar's colour
+        insets.isAppearanceLightStatusBars = statusBar && !c.dark
+        insets.isAppearanceLightNavigationBars = !c.dark
+    }
+    // Leaving the viewer gives the system bars back. Only then: restoring them on every toggle
+    // (before the effect above hid them again) flashed the status bar in on each tap.
+    DisposableEffect(Unit) {
         onDispose {
-            if (window != null) WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.systemBars())
+            (context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, view).show(WindowInsetsCompat.Type.systemBars()) }
         }
     }
 
@@ -119,8 +126,22 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
     val barSides = if (statusBar) Modifier.background(c.surface).then(cutoutSides) else Modifier
 
     // The page area starts under the top bar while it shows, and leaves room for the bottom bar.
-    val statusPx = maxOf(WindowInsets.statusBars.getTop(density), WindowInsets.displayCutout.getTop(density)).toFloat()
-    val navPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+    // Sized by the system bars as they are when shown: they slide in and out with the viewer's
+    // bars, and following them frame by frame moved the bars and pages while they animated.
+    val statusInsets = if (statusBar) WindowInsets.statusBarsIgnoringVisibility else WindowInsets.statusBars
+    // Android 10 reports no "ignoring visibility" sizes while the bars are hidden: the largest
+    // seen is kept, so the page area doesn't jump when they hide
+    var statusSeen by remember { mutableIntStateOf(0) }
+    var navSeen by remember { mutableIntStateOf(0) }
+    val statusNow = maxOf(statusInsets.getTop(density), WindowInsets.displayCutout.getTop(density))
+    val navNow = WindowInsets.navigationBarsIgnoringVisibility.getBottom(density)
+    SideEffect {
+        if (statusNow > statusSeen) statusSeen = statusNow
+        if (navNow > navSeen) navSeen = navNow
+    }
+    val oldInsets = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R
+    val statusPx = (if (oldInsets && statusBar) maxOf(statusNow, statusSeen) else statusNow).toFloat()
+    val navPx = (if (oldInsets) maxOf(navNow, navSeen) else navNow).toFloat()
     val topPx = with(density) { TopBarHeight.toPx() }
     // the quick toolbar grows with a large font setting: the page area leaves room for that too
     var quickExtraPx by remember { mutableIntStateOf(0) }
@@ -161,6 +182,9 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
         indicatorVisible = false
     }
 
+    // a tap on a link, field, comment or page edge, waiting to see whether it is a double tap
+    var deferredTap by remember { mutableStateOf(false) }
+
     // The hint a tool shows when it starts.
     var hint by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(ctl.tool, ctl.markup) {
@@ -179,7 +203,27 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
     val desktop = remember(config) { isDesktop(context, config) }
     val zoomButtons = remember(doc) { ZoomButtonsState(scope) }
     LaunchedEffect(ctl.barsVisible) { if (!ctl.barsVisible) zoomButtons.hide() }
-    val canvasLook = CanvasLook(background = c.desk, pageShadow = c.pageEdge, invert = ctl.nightMode)
+    val canvasLook = CanvasLook(background = c.desk, pageShadow = c.pageEdge, veil = ctl.veil)
+    // Veil keeps the pictures of the pages in view in colour: their boxes, once per page and edit,
+    // read once the scrolling settles (off the engine's command queue), the pages around the view too
+    LaunchedEffect(doc) {
+        val veil = ctl.veil
+        snapshotFlow { Triple(doc.info.generation.toLong(), doc.viewer.visiblePages(1f), veil.on || veil.forced.isNotEmpty()) }
+            .collectLatest { (gen, pages, wanted) ->
+                if (veil.boxesGen != gen) {
+                    veil.boxes.clear()
+                    veil.boxesGen = gen
+                }
+                if (!wanted) return@collectLatest
+                if (pages.any { it !in veil.boxes }) delay(VEIL_SETTLE_MS)
+                // the pages in view first; a failed read is tried again, then the page is veiled whole
+                // rather than left waiting
+                val visible = doc.viewer.visiblePages()
+                for (p in pages.sortedBy { if (it in visible) 0 else 1 }) if (p !in veil.boxes) {
+                    veil.boxes[p] = vm.veilBoxes(doc, p) ?: run { delay(VEIL_SETTLE_MS); vm.veilBoxes(doc, p) } ?: emptyList()
+                }
+            }
+    }
 
     BackHandler(enabled = ctl.searching || ctl.tool != ViewerTool.None || selection.selection != null) {
         when {
@@ -213,27 +257,43 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
             look = canvasLook,
             gap = with(density) { (if (c.dark) 3f else 4f).toDp() },
             gesturesEnabled = gesturesForTool,
+            // the bars show or hide at once; what a tap opens or turns waits until it can't be the
+            // first tap of a double tap (onSingleTap), so a double tap only zooms
             onTap = { p, at ->
+                val edge = doc.viewer.mode == PageMode.SinglePage && doc.viewer.zoom <= 1.01f && edgeTap(p.x, doc.viewer.viewW) != 0
+                deferredTap = false
                 when {
                     selection.selection != null -> selection.clear()
                     ctl.tool == ViewerTool.Edit -> vm.editTap(doc, at)
-                    vm.tapField(doc, at) -> Unit
-                    vm.tapComment(doc, at) -> Unit
-                    vm.tapLink(doc, at) -> Unit
-                    // while reading aloud, a word moves the reading there; anywhere else shows or hides the bars
-                    vm.readAloud != null && at != null && ctl.tool == ViewerTool.None -> scope.launch {
-                        val slop = 12f / doc.viewer.pixelsPerPoint(at.page).coerceAtLeast(0.1f) * density.density
-                        if (!vm.readAloudAt(doc, at, slop)) ctl.toggleBars()
-                    }
-                    doc.viewer.mode == PageMode.SinglePage && doc.viewer.zoom <= 1.01f && edgeTap(p.x, doc.viewer.viewW) != 0 -> {
-                        doc.viewer.goToPage(doc.viewer.currentPage + edgeTap(p.x, doc.viewer.viewW))
-                        ctl.barsVisible = false
-                    }
+                    vm.hasTapTarget(doc, at) || (vm.readAloud != null && at != null && ctl.tool == ViewerTool.None) || edge -> deferredTap = true
                     else -> ctl.toggleBars()
                 }
             },
+            onSingleTap = { p, at ->
+                if (deferredTap) {
+                    deferredTap = false
+                    when {
+                        vm.tapField(doc, at) -> Unit
+                        vm.tapComment(doc, at) -> Unit
+                        vm.tapLink(doc, at) -> Unit
+                        // while reading aloud, a word moves the reading there; anywhere else shows or hides the bars
+                        vm.readAloud != null && at != null && ctl.tool == ViewerTool.None -> scope.launch {
+                            val slop = 12f / doc.viewer.pixelsPerPoint(at.page).coerceAtLeast(0.1f) * density.density
+                            if (!vm.readAloudAt(doc, at, slop)) ctl.toggleBars()
+                        }
+                        doc.viewer.mode == PageMode.SinglePage && doc.viewer.zoom <= 1.01f && edgeTap(p.x, doc.viewer.viewW) != 0 -> {
+                            doc.viewer.goToPage(doc.viewer.currentPage + edgeTap(p.x, doc.viewer.viewW))
+                            ctl.barsVisible = false
+                        }
+                        else -> ctl.toggleBars()
+                    }
+                }
+            },
             // a double tap zooms with the bars out of the way, as the reference's does
-            onDoubleTap = { if (ctl.tool == ViewerTool.None && !ctl.searching) ctl.barsVisible = false },
+            onDoubleTap = {
+                deferredTap = false
+                if (ctl.tool == ViewerTool.None && !ctl.searching) ctl.barsVisible = false
+            },
             // with no tool out, a mouse drag selects text, as a desktop does
             onMouseSelect = if (ctl.tool == ViewerTool.None) selection::selectSpan else null,
             onMouseHover = { p ->
@@ -251,7 +311,7 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
             },
             overlay = {
                 if (ctl.tool == ViewerTool.None || ctl.tool == ViewerTool.FillSign) drawFieldTints(doc)
-                if (!doc.info.commentsHidden) drawNotes(doc, ctl.nightMode, vm.selectedComment?.takeIf { it.first === doc }?.second)
+                if (!doc.info.commentsHidden) drawNotes(doc, { page -> ctl.veil.dark(page, doc.images.latestBase(page)?.nativeDark == true) }, vm.selectedComment?.takeIf { it.first === doc }?.second)
                 vm.selectedComment?.takeIf { it.first === doc }?.second?.let { drawCommentSelection(doc, it) }
                 vm.readAloud?.let { drawReadAloud(doc, it) }
                 drawSearchHits(doc)
@@ -429,7 +489,7 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
                 }
             }
             // the navigation bar's band stays solid while the bars show (also while searching)
-            if (ctl.barsVisible) Box(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars).background(c.navBand))
+            if (ctl.barsVisible) Box(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBarsIgnoringVisibility).background(c.navBand))
         }
 
         // The active tool's sheets, over everything.
@@ -599,6 +659,9 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawCommentSelectio
 }
 
 /** A sticky note's icon on screen, whatever the zoom (dp); a selected one is drawn a little smaller inside its ring. */
+/** How long the view rests before Veil reads the pictures of the pages that came into view. */
+private const val VEIL_SETTLE_MS = 200L
+
 private const val NOTE_ICON_DP = 21f
 private const val NOTE_SELECTED_DP = 19f
 
@@ -608,7 +671,7 @@ private const val NOTE_SELECTED_DP = 19f
  * pale fill in a 2 dp outline of the note's colour, edged in white over a soft shadow; selected,
  * it fills with the colour and shows two white lines of "text".
  */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawNotes(doc: OpenDocument, night: Boolean, selected: io.github.artcraftandroid.pdfcraft.core.CommentInfo?) {
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawNotes(doc: OpenDocument, dark: (Int) -> Boolean, selected: io.github.artcraftandroid.pdfcraft.core.CommentInfo?) {
     val dp = density
     val s = NOTE_ICON_DP * dp
     for (n in doc.comments) {
@@ -621,7 +684,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawNotes(doc: Open
         if (cx < -s || cy < -s || cx > size.width + s || cy > size.height + s) continue
         val isSelected = selected != null && selected.page == n.page && selected.index == n.index
         fun bubble(inset: Float) = noteBubble(cx, cy, s - 2 * inset)
-        val colour = if (night) Color(0xFF212121) else n.color?.let { Color(0xFF000000 or it.toLong()) } ?: Color(0xFFFAD900)
+        val colour = if (dark(page)) Color(0xFF212121) else n.color?.let { Color(0xFF000000 or it.toLong()) } ?: Color(0xFFFAD900)
         if (isSelected) {
             val sel = noteBubble(cx, cy, NOTE_SELECTED_DP * dp)
             drawPath(sel, colour)

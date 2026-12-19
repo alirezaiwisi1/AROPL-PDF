@@ -479,7 +479,13 @@ fn interpret_window<'a>(
     // PdfCraft patch (38): the resources' DefaultGray, DefaultRGB and DefaultCMYK replace the
     // device spaces that colour operators and images select (ISO 32000-2 §8.6.5.6).
     let defaults = DefaultColorSpaces::new(resources, &context.interpreter_cache.object_cache);
-    while let Some(op) = ops.next() {
+    loop {
+        // PdfCraft patch: with an Arabic substitute font, a copy of the reader from here, to read
+        // the text shown after this operator (see `arabic_next`). An instruction borrows the
+        // reader, so the copy is taken before it is read.
+        let arabic = context.get().text_state.font.as_ref().is_some_and(|f| f.shapes_arabic());
+        let mut ahead = arabic.then(|| ops.clone());
+        let Some(op) = ops.next() else { break };
         // PdfCraft patch: stop when the caller cancelled (see `InterpreterSettings::cancelled`).
         if context.settings.cancelled.as_ref().is_some_and(|c| c.load(Ordering::Relaxed)) {
             break;
@@ -792,6 +798,7 @@ fn interpret_window<'a>(
                 device.begin_marked_content(bmc.0, None);
             }
             TypedInstruction::BeginText(_) => {
+                context.get_mut().text_state.arabic_prev = None;
                 context.get_mut().text_state.text_matrix = Affine::IDENTITY;
                 context.get_mut().text_state.text_line_matrix = Affine::IDENTITY;
             }
@@ -842,6 +849,7 @@ fn interpret_window<'a>(
 
                 context.get_mut().text_state.font_size = t.1.as_f32();
                 context.get_mut().text_state.font = font;
+                context.get_mut().text_state.arabic_prev = None;
             }
             TypedInstruction::ShowText(s) => {
                 if context.get().text_state.font.is_none() {
@@ -854,7 +862,8 @@ fn interpret_window<'a>(
                     .map(TextStateFont::Fallback);
                 }
 
-                text::show_text_string(context, device, resources, s.0);
+                let after = arabic_next(ahead.take(), context);
+                text::show_text_string(context, device, resources, s.0, after);
             }
             TypedInstruction::ShowTexts(s) => {
                 if context.get().text_state.font.is_none() {
@@ -867,13 +876,31 @@ fn interpret_window<'a>(
                     .map(TextStateFont::Fallback);
                 }
 
-                for obj in s.0.iter::<Object<'_>>() {
+                // PdfCraft patch: an Arabic string joins the next string of the array, or else
+                // the text shown after the array.
+                let arabic = context.get().text_state.font.as_ref().is_some_and(|f| f.shapes_arabic());
+                let items: Vec<Object<'_>> = s.0.iter::<Object<'_>>().collect();
+                let tail = if arabic { arabic_next(ahead.take(), context) } else { None };
+                for (k, obj) in items.iter().enumerate() {
                     match obj {
                         Object::Number(num) => {
                             context.get_mut().text_state.apply_adjustment(num.as_f32());
                         }
                         Object::String(text) => {
-                            text::show_text_string(context, device, resources, &text);
+                            let after = if arabic {
+                                let font = context.get().text_state.font.clone();
+                                items[k + 1..]
+                                    .iter()
+                                    .find_map(|o| match o {
+                                        Object::String(t) => Some(t),
+                                        _ => None,
+                                    })
+                                    .map(|t| font.as_ref().and_then(|f| text::first_joins(f, t)).map(|joins| text::NextText { start: None, joins }))
+                                    .unwrap_or(tail)
+                            } else {
+                                None
+                            };
+                            text::show_text_string(context, device, resources, text, after);
                         }
                         _ => {}
                     }
@@ -900,7 +927,8 @@ fn interpret_window<'a>(
             }
             TypedInstruction::NextLineAndShowText(n) => {
                 text::next_line(context, 0.0, -context.get().text_state.leading as f64);
-                text::show_text_string(context, device, resources, n.0);
+                let after = arabic_next(ahead.take(), context);
+                text::show_text_string(context, device, resources, n.0, after);
             }
             TypedInstruction::TextRenderingMode(r) => {
                 let mode = match r.0.as_i64() {
@@ -1026,13 +1054,62 @@ fn interpret_window<'a>(
                 context.get_mut().text_state.word_space = t.0.as_f32();
                 context.get_mut().text_state.char_space = t.1.as_f32();
                 text::next_line(context, 0.0, -context.get().text_state.leading as f64);
-                text::show_text_string(context, device, resources, t.2);
+                let after = arabic_next(ahead.take(), context);
+                text::show_text_string(context, device, resources, t.2, after);
             }
             _ => {
                 warn!("failed to read an operator");
             }
         }
     }
+}
+
+/// PdfCraft patch: for Arabic in a substitute font, the text the next text-showing operator
+/// draws, read ahead without running anything: where it starts and how its first letter joins.
+/// Only text-state operators may come between (writers that place each glyph with its own `Tm`
+/// or `Td`); anything else, a font change or the end of the text object ends the run.
+fn arabic_next(ahead: Option<TypedIter<'_>>, context: &Context<'_>) -> Option<text::NextText> {
+    let state = &context.get().text_state;
+    let font = state.font.as_ref().filter(|f| f.shapes_arabic())?;
+    let mut line = state.text_line_matrix;
+    let mut start = None;
+    let mut ahead = ahead?;
+    // the operator being run
+    ahead.next()?;
+    for _ in 0..16 {
+        let joins = |t: &hayro_syntax::object::String<'_>| text::first_joins(font, t);
+        match ahead.next()? {
+            TypedInstruction::SetTextMatrix(m) => {
+                line = Affine::new([m.0.as_f64(), m.1.as_f64(), m.2.as_f64(), m.3.as_f64(), m.4.as_f64(), m.5.as_f64()]);
+                start = Some(line);
+            }
+            TypedInstruction::NextLine(n) => {
+                line *= Affine::translate((n.0.as_f64(), n.1.as_f64()));
+                start = Some(line);
+            }
+            TypedInstruction::CharacterSpacing(_)
+            | TypedInstruction::WordSpacing(_)
+            | TypedInstruction::HorizontalScaling(_)
+            | TypedInstruction::TextLeading(_)
+            | TypedInstruction::TextRise(_)
+            | TypedInstruction::TextRenderingMode(_) => {}
+            TypedInstruction::ShowText(s) => return wrap(joins(s.0)?, start),
+            TypedInstruction::ShowTexts(s) => {
+                let first = s.0.iter::<Object<'_>>().find_map(|o| match o {
+                    Object::String(t) => Some(t),
+                    _ => None,
+                })?;
+                return wrap(joins(&first)?, start);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn wrap(joins: crate::font::arabic::Joins, start: Option<Affine>) -> Option<text::NextText> {
+    let start = start.map(|m| (m.as_coeffs()[4], m.as_coeffs()[5]));
+    Some(text::NextText { start, joins })
 }
 
 /// Interpret the instructions from `ops` and render them into the device.

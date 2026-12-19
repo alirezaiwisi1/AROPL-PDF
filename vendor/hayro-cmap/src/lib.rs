@@ -468,6 +468,24 @@ impl CMap {
         self.lookup_bf_string_inner(code, true)
     }
 
+    /// PdfCraft patch: up to `max` characters this map gives, from its first entries (each
+    /// range's first value, then the base map's): enough to tell which writing system a font
+    /// that isn't embedded is for, so a face covering it can stand in.
+    pub fn unicode_sample(&self, max: usize) -> Vec<char> {
+        let mut out: Vec<char> = self
+            .bf_entries
+            .iter()
+            .filter_map(|e| core::char::decode_utf16(e.dst_base.iter().copied()).next()?.ok())
+            .take(max)
+            .collect();
+        if out.len() < max
+            && let Some(base) = &self.base
+        {
+            out.extend(base.unicode_sample(max - out.len()));
+        }
+        out
+    }
+
     fn lookup_bf_string_inner(&self, code: u32, recurse: bool) -> Option<BfString> {
         if let Some(entry) = find_in_ranges(&self.bf_entries, code) {
             let offset = u16::try_from(code - entry.range.start).ok()?;
@@ -1126,6 +1144,17 @@ endbfchar
             cmap.lookup_bf_string(0x42),
             Some(BfString::Char('Y'))
         );
+    }
+
+    /// PdfCraft patch: the sample gives each entry's first character, a ligature's first
+    /// letter included, and stops at `max`.
+    #[test]
+    fn unicode_sample_lists_the_mapped_characters() {
+        let cmap = parse_with_preamble(
+            b"3 beginbfchar\n<0001> <0633>\n<0002> <06440627>\n<0003> <0020>\nendbfchar\n",
+        );
+        assert_eq!(cmap.unicode_sample(8), vec!['\u{0633}', '\u{0644}', ' ']);
+        assert_eq!(cmap.unicode_sample(1), vec!['\u{0633}']);
     }
 
     #[test]

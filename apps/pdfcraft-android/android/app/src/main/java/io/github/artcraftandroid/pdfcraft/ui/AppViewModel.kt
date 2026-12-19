@@ -40,6 +40,7 @@ import io.github.artcraftandroid.pdfcraft.R
 import io.github.artcraftandroid.pdfcraft.plural
 import io.github.artcraftandroid.pdfcraft.text
 import io.github.artcraftandroid.pdfcraft.core.MobileException
+import io.github.artcraftandroid.pdfcraft.engine.Convertible
 import io.github.artcraftandroid.pdfcraft.engine.DocumentFiles
 import io.github.artcraftandroid.pdfcraft.engine.Engine
 import io.github.artcraftandroid.pdfcraft.engine.RecentFile
@@ -101,7 +102,27 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         (heapMb / 4).coerceIn(32, 192) * 1024 * 1024
     }
 
+    /** In the background (or short of memory) the page images go, but for the whole pages in view. */
+    private val trimImages = object : android.content.ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) document?.images?.trimToView()
+        }
+
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() {
+            document?.images?.trimToView()
+        }
+    }
+
+    override fun onCleared() {
+        getApplication<Application>().unregisterComponentCallbacks(trimImages)
+        super.onCleared()
+    }
+
     init {
+        app.registerComponentCallbacks(trimImages)
         // Dispatched, not immediate: this starts once the constructor has finished. When the
         // process is still alive (a file opened from another app after Back closed the last one),
         // the engine is already loaded, so an immediate start ran on into fields declared further
@@ -157,11 +178,14 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             val eng = engine ?: application.engine.await().getOrNull() ?: run { tell(engineProblem ?: text(R.string.msg_engine_not_started)); return@launch }
             opening = true
             try {
-                val file = withContext(Dispatchers.IO) {
+                val pdf = withContext(Dispatchers.IO) {
                     files.keepAccess(uri)
-                    files.workingCopy(uri)
+                    isPdf(uri)
                 }
-                openFile(eng, uri, file, password)
+                // an image, text or Office file opens as the PDF Create PDF's converter makes of it
+                val target = if (pdf) uri else convertToPdf(eng, uri).also { if (fromOtherApp) otherAppUri = it }
+                val file = withContext(Dispatchers.IO) { files.workingCopy(target) }
+                openFile(eng, target, file, password)
             } catch (e: java.io.FileNotFoundException) {
                 // Moved or deleted since it was opened, or a link a file manager lent that a
                 // restart ended (#50; its provider no longer finds it): PdfCraft's own copy opens
@@ -229,7 +253,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             }
             doc.writable = writable
             loadLinks(eng, doc)
-            doc.controller.nightMode = savedNightMode
+            doc.controller.veil.switch(savedVeil)
             doc.viewer.switchMode(savedPageMode, savedSpread)
             // a file left in Reading Mode reopens in it, unless it was opened for a tool
             readingMode = recent?.reading == true && pendingTool == null
@@ -495,11 +519,17 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
      * A tap at [at]: follow the link there, if any (a page of this document straight away, a
      * web address after asking). Returns whether there was one.
      */
+    /** Whether a tap at [at] would open a field, a comment or a link (it then waits out a double tap). */
+    fun hasTapTarget(doc: OpenDocument, at: PagePoint?): Boolean =
+        at != null && (fieldAt(doc, at) != null || commentAt(doc, at) != null || linkAt(doc, at) != null)
+
+    private fun linkAt(doc: OpenDocument, at: PagePoint) = doc.links[at.page]?.firstOrNull { l ->
+        l.rect.size == 4 && at.x in l.rect[0]..l.rect[2] && at.y in l.rect[1]..l.rect[3]
+    }
+
     fun tapLink(doc: OpenDocument, at: PagePoint?): Boolean {
         if (at == null) return false
-        val link = doc.links[at.page]?.firstOrNull { l ->
-            l.rect.size == 4 && at.x in l.rect[0]..l.rect[2] && at.y in l.rect[1]..l.rect[3]
-        } ?: return false
+        val link = linkAt(doc, at) ?: return false
         doc.linkFlash = LinkFlash(at.page, link.rect.toFloatArray())
         viewModelScope.launch {
             delay(300)
@@ -887,7 +917,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         appPrefs.edit().putBoolean("twoPagesOnPhones", on).apply()
     }
 
-    val savedNightMode: Boolean get() = appPrefs.getBoolean("nightMode", false)
+    /** Veil, the reader's dark mode (it replaced Night Mode, whose setting it keeps). */
+    val savedVeil: Boolean get() = appPrefs.getBoolean("nightMode", false)
 
     fun setPageMode(doc: OpenDocument, mode: io.github.artcraftandroid.pdfcraft.ui.viewer.PageMode, spread: io.github.artcraftandroid.pdfcraft.ui.viewer.Spread = io.github.artcraftandroid.pdfcraft.ui.viewer.Spread.None) {
         // leaving Reading Mode: a canvas laid out already followed the page read; else it shows it on layout
@@ -903,9 +934,22 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         appPrefs.edit().putString("pageMode", saved).apply()
     }
 
-    fun setNightMode(doc: OpenDocument, on: Boolean) {
-        doc.controller.nightMode = on
+    fun setVeil(doc: OpenDocument, on: Boolean) {
+        doc.controller.veil.switch(on)
         appPrefs.edit().putBoolean("nightMode", on).apply()
+    }
+
+    /**
+     * The boxes (points) Veil keeps in colour on [page]: its pictures, not its forms, specks or a
+     * whole-page scan; null when they couldn't be read (asked again later). Read beside the
+     * engine's commands and renders, not in their queue.
+     */
+    suspend fun veilBoxes(doc: OpenDocument, page: Int): List<FloatArray>? {
+        val eng = engine ?: return null
+        val size = doc.info.pages.getOrNull(page) ?: return emptyList()
+        val flat = runCatching { withContext(eng.pictures) { eng.session.pictureBoxes(doc.id, page.toUInt()) } }.getOrNull() ?: return null
+        val shown = flat.chunked(4).filter { it.size == 4 }.map { it.toFloatArray() }
+        return io.github.artcraftandroid.pdfcraft.ui.viewer.keptPictures(shown, size.width, size.height)
     }
 
     fun openReadingMode(doc: OpenDocument) {
@@ -1744,21 +1788,26 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         viewModelScope.launch { imageUnder(doc, at)?.let { editImage = it } }
     }
 
+    /** A picture on a page: its number, "image" or "form", the part of it that shows and its whole box (points). */
+    private class PagePicture(val number: Int, val kind: String, val shown: FloatArray, val rect: FloatArray)
+
+    /** The pictures drawn on [page], in drawing order. */
+    private suspend fun pagePictures(doc: OpenDocument, page: Int): List<PagePicture> {
+        val eng = engine ?: return emptyList()
+        val r = runCatching { eng.tool("page_images", mapOf("doc" to doc.id, "page" to page + 1)) }.getOrNull() ?: return emptyList()
+        val arr = r.optJSONArray("images") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val full = o.optJSONArray("rect") ?: return@mapNotNull null
+            val shown = o.optJSONArray("visible_rect") ?: full
+            PagePicture(o.optInt("image"), o.optString("kind"), FloatArray(4) { k -> shown.optDouble(k).toFloat() }, FloatArray(4) { k -> full.optDouble(k).toFloat() })
+        }
+    }
+
     /** The picture drawn under [at], topmost first, if any. */
     private suspend fun imageUnder(doc: OpenDocument, at: PagePoint): io.github.artcraftandroid.pdfcraft.ui.viewer.EditImage? {
-        val eng = engine ?: return null
-        val r = runCatching { eng.tool("page_images", mapOf("doc" to doc.id, "page" to at.page + 1)) }.getOrNull() ?: return null
-        val arr = r.optJSONArray("images") ?: return null
-        for (i in arr.length() - 1 downTo 0) {
-            val o = arr.optJSONObject(i) ?: continue
-            val rect = (o.optJSONArray("visible_rect") ?: o.optJSONArray("rect")) ?: continue
-            val box = FloatArray(4) { k -> rect.optDouble(k).toFloat() }
-            if (at.x in box[0]..box[2] && at.y in box[1]..box[3]) {
-                val full = o.optJSONArray("rect") ?: rect
-                return io.github.artcraftandroid.pdfcraft.ui.viewer.EditImage(at.page, o.optInt("image"), FloatArray(4) { k -> full.optDouble(k).toFloat() })
-            }
-        }
-        return null
+        val p = pagePictures(doc, at.page).lastOrNull { at.x in it.shown[0]..it.shown[2] && at.y in it.shown[1]..it.shown[3] } ?: return null
+        return io.github.artcraftandroid.pdfcraft.ui.viewer.EditImage(at.page, p.number, p.rect)
     }
 
     /** The menu a long press on an empty part of a page opens. */
@@ -1908,11 +1957,13 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
      * A tap at [at]: fill the form field there, if any (a check box or radio button toggles at
      * once). Returns whether there was one.
      */
+    private fun fieldAt(doc: OpenDocument, at: PagePoint) = doc.widgets.firstOrNull { w ->
+        w.page.toInt() == at.page && w.rect.size == 4 && at.x in w.rect[0]..w.rect[2] && at.y in w.rect[1]..w.rect[3]
+    }
+
     fun tapField(doc: OpenDocument, at: PagePoint?): Boolean {
         if (at == null || doc.widgets.isEmpty()) return false
-        val w = doc.widgets.firstOrNull { w ->
-            w.page.toInt() == at.page && w.rect.size == 4 && at.x in w.rect[0]..w.rect[2] && at.y in w.rect[1]..w.rect[3]
-        } ?: return false
+        val w = fieldAt(doc, at) ?: return false
         if (w.readOnly) return true
         if (!doc.info.allowsFormFilling) {
             tell(text(R.string.msg_tool_blocked_security))
@@ -2131,6 +2182,62 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             out.outputStream().use { input.copyTo(it) }
         }
         return out
+    }
+
+    /** Whether [uri] is a PDF, by its first bytes. */
+    private fun isPdf(uri: Uri): Boolean {
+        val head = ByteArray(1024)
+        val n = getApplication<Application>().contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { text(R.string.common_file_unreadable) }
+            var n = 0
+            while (n < head.size) {
+                val r = input.read(head, n, head.size - n)
+                if (r < 0) break
+                n += r
+            }
+            n
+        }
+        return Convertible.isPdf(head.copyOf(n))
+    }
+
+    /**
+     * Non-PDF [uri] (an image, text, an Office file) as a PDF in the cache, made by Create PDF's
+     * converter; one file per source, made again at each open. Images the engine can't embed are
+     * decoded by Android (upright) and handed over as PNG (with transparency) or JPEG.
+     */
+    private suspend fun convertToPdf(eng: Engine, uri: Uri): Uri {
+        val app = getApplication<Application>()
+        val name = withContext(Dispatchers.IO) { files.displayNameRaw(uri) }
+        val mime = app.contentResolver.getType(uri)?.takeIf { it != "application/octet-stream" }
+            ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+        val src = withContext(Dispatchers.IO) {
+            val picked = copyIn(uri)
+            val named = File(picked.parentFile, Convertible.sourceName(picked.name, mime))
+            if (named != picked) picked.renameTo(named)
+            if (!Convertible.needsReencoding(mime)) return@withContext named
+            val bmp = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(named)) { d, info, _ ->
+                d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                // a camera's 50-megapixel HEIC would not fit in memory whole: at most MAX_CONVERT_SIDE a side
+                val side = maxOf(info.size.width, info.size.height)
+                if (side > MAX_CONVERT_SIDE) {
+                    val k = MAX_CONVERT_SIDE.toFloat() / side
+                    d.setTargetSize((info.size.width * k).toInt().coerceAtLeast(1), (info.size.height * k).toInt().coerceAtLeast(1))
+                }
+            }
+            val alpha = bmp.hasAlpha()
+            File(named.parentFile, named.nameWithoutExtension + if (alpha) ".png" else ".jpg").also { out ->
+                out.outputStream().use { bmp.compress(if (alpha) android.graphics.Bitmap.CompressFormat.PNG else android.graphics.Bitmap.CompressFormat.JPEG, 92, it) }
+                bmp.recycle()
+            }
+        }
+        val out = File(app.cacheDir, "converted/${DocumentFiles.sha(uri.toString())}/" + DocumentFiles.safeName(name.substringBeforeLast('.')))
+        try {
+            withContext(Dispatchers.IO) { out.parentFile?.mkdirs() }
+            eng.tool("doc_create_multiple", mapOf("paths" to listOf(src.absolutePath), "out" to out.absolutePath, "mode" to "combine"))
+        } finally {
+            withContext(Dispatchers.IO) { src.parentFile?.deleteRecursively() }
+        }
+        return Uri.fromFile(out)
     }
 
     /** Run [block] with the busy dialog showing [message]; failures are told in a snackbar. */
@@ -2937,12 +3044,14 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     var selectedComment by mutableStateOf<Pair<OpenDocument, io.github.artcraftandroid.pdfcraft.core.CommentInfo>?>(null)
 
     /** A tap at [at]: select the comment there (the top one), if any. */
+    private fun commentAt(doc: OpenDocument, at: PagePoint) = doc.comments.lastOrNull { c ->
+        c.page.toInt() == at.page && c.replyTo == null && c.state == null && c.rect.size == 4 &&
+            at.x in (c.rect[0] - 4)..(c.rect[2] + 4) && at.y in (c.rect[1] - 4)..(c.rect[3] + 4)
+    }
+
     fun tapComment(doc: OpenDocument, at: PagePoint?): Boolean {
         if (at == null) return false
-        val hit = doc.comments.lastOrNull { c ->
-            c.page.toInt() == at.page && c.replyTo == null && c.state == null && c.rect.size == 4 &&
-                at.x in (c.rect[0] - 4)..(c.rect[2] + 4) && at.y in (c.rect[1] - 4)..(c.rect[3] + 4)
-        } ?: return false
+        val hit = commentAt(doc, at) ?: return false
         selectedComment = doc to hit
         return true
     }
@@ -3043,6 +3152,9 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         return out
     }
 }
+
+/** The longest side (pixels) a picture is decoded at when it is converted to a PDF. */
+private const val MAX_CONVERT_SIDE = 6000
 
 /** The most files Create PDF converts at once. */
 private const val MAX_CREATE_FILES = 12

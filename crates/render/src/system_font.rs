@@ -1,4 +1,4 @@
-//! Installed CJK faces for CID fonts a PDF doesn't embed.
+//! Installed CJK and Arabic faces for CID fonts a PDF doesn't embed.
 //!
 //! Acrobat and other tools often write Chinese, Japanese or Korean text with one of the Adobe
 //! collections (Adobe-Japan1, GB1, CNS1, Korea1) and a font name such as `KozGoPr6N-Medium` or
@@ -7,8 +7,14 @@
 //! first (see `japanese_fallback` in `raster.rs`); this module is the last resort: one face
 //! already installed on this machine, used for the viewer only (`RenderConfig::system_fonts`, off
 //! for exports, printing and OCR). It is read at runtime and never embedded or shipped
-//! (AGENTS.md §1.4), Noto CJK and Source Han are left out on purpose (§1.1), and
-//! `PDFCRAFT_SYSTEM_FONTS=0` turns it off, as for the interface font.
+//! (AGENTS.md §1.4), and `PDFCRAFT_SYSTEM_FONTS=0` turns it off, as for the interface font.
+//! Noto CJK and Source Han are left out on the desktops (§1.1); on Android, where they are the
+//! only CJK faces, they are read from `/system/fonts` (a deliberate exception: the DocCraft reader
+//! has no other face for that text, and the file is the phone's own, never shipped).
+//!
+//! A font whose collection says nothing (`Identity`, or a Windows name such as `Tahoma`) is placed
+//! by the characters its `/ToUnicode` map gives (`FallbackFontQuery::unicode_sample`): Persian and
+//! Arabic text gets an Arabic face (Noto Naskh Arabic on Android), Han, kana and Hangul a CJK one.
 
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -35,6 +41,8 @@ enum Script {
     SimplifiedChinese,
     TraditionalChinese,
     Korean,
+    /// Arabic script (Persian, Urdu): from the text, never from a collection.
+    Arabic,
 }
 
 impl Script {
@@ -50,6 +58,24 @@ impl Script {
         }
     }
 
+    /// The writing system of a font that isn't embedded, from characters of its text: Arabic
+    /// first (its letters can't be drawn by any Latin substitute), then Hangul, kana, and Han
+    /// (taken as Simplified Chinese, the commonest).
+    fn of_text(sample: &[char]) -> Option<Self> {
+        let any = |f: fn(char) -> bool| sample.iter().any(|&c| f(c));
+        if any(|c| matches!(c, '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{08A0}'..='\u{08FF}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')) {
+            Some(Self::Arabic)
+        } else if any(|c| matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{AC00}'..='\u{D7AF}')) {
+            Some(Self::Korean)
+        } else if any(|c| matches!(c, '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9D}')) {
+            Some(Self::Japanese)
+        } else if any(|c| matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')) {
+            Some(Self::SimplifiedChinese)
+        } else {
+            None
+        }
+    }
+
     /// A character the face must have to be worth using. Each is common and not shared by the
     /// other scripts' faces: 物 (Japanese; also Chinese, so it only rules out Latin-only faces),
     /// 欢 (Simplified only), 說 (Traditional only), 한 (Hangul).
@@ -59,6 +85,8 @@ impl Script {
             Self::SimplifiedChinese => '\u{6B22}',
             Self::TraditionalChinese => '\u{8AAA}',
             Self::Korean => '\u{D55C}',
+            // پ: a face with it has the Persian letters too, not only the Arabic ones
+            Self::Arabic => '\u{067E}',
         }
     }
 }
@@ -117,21 +145,30 @@ pub(crate) fn fallback(query: &FallbackFontQuery) -> Option<(FontData, u32)> {
     if cfg!(target_arch = "wasm32") || std::env::var_os("PDFCRAFT_SYSTEM_FONTS").is_some_and(|v| v == "0") {
         return None;
     }
-    let script = Script::of(&query.character_collection.as_ref()?.family)?;
+    let script = match query.character_collection.as_ref().and_then(|c| Script::of(&c.family)) {
+        Some(script) => script,
+        None => Script::of_text(&query.unicode_sample)?,
+    };
     let bold = query.is_bold || query.font_weight >= 600;
     let family = ChineseFamily::of(query.post_script_name.as_deref().unwrap_or_default());
     /// A face file and the index of the chosen face in it, or `None` when nothing fits.
     type Face = Option<(Arc<Vec<u8>>, u32)>;
     type Faces = HashMap<(Script, bool, ChineseFamily), Face>;
     static CACHE: Mutex<Option<Faces>> = Mutex::new(None);
-    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    let found = cache.get_or_insert_with(HashMap::new).entry((script, bold, family)).or_insert_with(|| {
+    let find = || -> Face {
         candidates(script, family, bold).iter().find_map(|c| {
             read(c, script.probe(), bold).inspect(|(_, index)| {
-                log::info!("CJK font fallback for {script:?}/{family:?}: {} (face {index})", c.path.display());
+                log::info!("font fallback for {script:?}/{family:?}: {} (face {index})", c.path.display());
             })
         })
-    });
+    };
+    // a test's own fonts folder is looked in afresh, not through the process-wide cache
+    #[cfg(test)]
+    if tests::fonts_dir().is_some() {
+        return find().map(|(bytes, index)| (bytes as FontData, index));
+    }
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = cache.get_or_insert_with(HashMap::new).entry((script, bold, family)).or_insert_with(find);
     found.as_ref().map(|(bytes, index)| (Arc::clone(bytes) as FontData, *index))
 }
 
@@ -212,8 +249,15 @@ fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidat
         Script::SimplifiedChinese => &["SC", "GB"],
         Script::TraditionalChinese => &["TC", "HK", "CNS"],
         Script::Korean => &["KR", "Korean"],
+        Script::Arabic => &[],
     };
-    let files: Vec<PathBuf> = if cfg!(windows) {
+    #[cfg(test)]
+    if let Some(dir) = tests::fonts_dir() {
+        return phone_fonts(&dir, script, bold).into_iter().map(|path| Candidate { path, region }).collect();
+    }
+    let files: Vec<PathBuf> = if cfg!(target_os = "android") {
+        phone_fonts(Path::new("/system/fonts"), script, bold)
+    } else if cfg!(windows) {
         let dir = windows_fonts();
         let names: &[&str] = match script {
             Script::Japanese => &["YuGothR.ttc", "meiryo.ttc", "msgothic.ttc"],
@@ -227,6 +271,7 @@ fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidat
             },
             Script::TraditionalChinese => &["msjh.ttc", "mingliu.ttc", "msyh.ttc"],
             Script::Korean => &["malgun.ttf", "gulim.ttc"],
+            Script::Arabic => &["tahoma.ttf", "arial.ttf", "times.ttf", "segoeui.ttf"],
         };
         names.iter().map(|f| dir.join(f)).collect()
     } else if cfg!(target_os = "macos") {
@@ -235,6 +280,7 @@ fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidat
             Script::SimplifiedChinese => &["PingFang.ttc", "Hiragino Sans GB.ttc", "STHeiti Light.ttc"],
             Script::TraditionalChinese => &["PingFang.ttc", "STHeiti Light.ttc", "Hiragino Sans GB.ttc"],
             Script::Korean => &["AppleSDGothicNeo.ttc", "AppleGothic.ttf", "PingFang.ttc"],
+            Script::Arabic => &["GeezaPro.ttc", "SFArabic.ttf"],
         };
         // The system folder first, then the downloaded font assets: on recent macOS a face such as
         // PingFang lives in `/System/Library/AssetsV2/com_apple_MobileAsset_Font*/<id>.asset/AssetData`.
@@ -264,10 +310,65 @@ fn candidates(script: Script, family: ChineseFamily, bold: bool) -> Vec<Candidat
                 "truetype/arphic/uming.ttc",
                 "arphic-uming/uming.ttc",
             ],
+            Script::Arabic => &[
+                "truetype/noto/NotoNaskhArabic-Regular.ttf",
+                "noto/NotoNaskhArabic-Regular.ttf",
+                "google-noto/NotoNaskhArabic-Regular.ttf",
+                "truetype/noto/NotoSansArabic-Regular.ttf",
+                "truetype/dejavu/DejaVuSans.ttf",
+            ],
         };
         ["/usr/share/fonts", "/usr/local/share/fonts"].iter().flat_map(|dir| names.iter().map(move |f| Path::new(dir).join(f))).collect()
     };
     files.into_iter().map(|path| Candidate { path, region }).collect()
+}
+
+/// Android's faces for `script` in `dir` (`/system/fonts`): the known file names of the Android
+/// releases first (bold first for bold text), then any other file there whose name says it is
+/// for that script, as releases rename them. A face is still used only when it maps the script's
+/// probe character (`read`).
+fn phone_fonts(dir: &Path, script: Script, bold: bool) -> Vec<PathBuf> {
+    /// Files looked at in the folder: a phone has a few hundred.
+    const MAX_FILES: usize = 4096;
+    let (named, hints): (&[&str], &[&str]) = match script {
+        Script::Arabic => (
+            &[
+                "NotoNaskhArabic-Regular.ttf",
+                "NotoNaskhArabicUI-Regular.ttf",
+                "NotoSansArabic-Regular.ttf",
+                "NotoSansArabicUI-Regular.ttf",
+                "NotoKufiArabic-Regular.ttf",
+                "DroidNaskh-Regular.ttf",
+                "DroidSansArabic.ttf",
+            ],
+            &["arabic", "naskh"],
+        ),
+        _ => (
+            &["NotoSansCJK-Regular.ttc", "NotoSerifCJK-Regular.ttc", "DroidSansFallbackFull.ttf", "DroidSansFallback.ttf"],
+            &["cjk", "fallback"],
+        ),
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    if bold {
+        files.extend(named.iter().map(|n| dir.join(n.replace("-Regular", "-Bold"))));
+    }
+    files.extend(named.iter().map(|n| dir.join(n)));
+    let mut more: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(MAX_FILES)
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            hints.iter().any(|h| name.contains(h)) && [".ttf", ".otf", ".ttc"].iter().any(|e| name.ends_with(e))
+        })
+        .filter(|p| !files.contains(p))
+        .collect();
+    // regular faces before the others of a family
+    more.sort_by_key(|p| (!p.to_string_lossy().contains("Regular"), p.clone()));
+    files.extend(more);
+    files
 }
 
 /// The `AssetData` folders of the downloaded font assets of macOS, found once. The ids in their
@@ -300,8 +401,108 @@ fn windows_fonts() -> PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    std::thread_local! {
+        /// A test's stand-in for `/system/fonts` (this thread only).
+        static FONTS_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// The fonts folder a test on this thread set, if any.
+    pub(crate) fn fonts_dir() -> Option<PathBuf> {
+        FONTS_DIR.with(|d| d.borrow().clone())
+    }
+
+    /// A phone's fonts folder holding only the Noto Naskh Arabic subset of the test data, under
+    /// its Android name, for the rest of the calling thread.
+    fn phone_with_naskh() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-phone-fonts-{:?}", std::thread::current().id()).replace(['(', ')'], ""));
+        std::fs::create_dir_all(&dir).unwrap();
+        let naskh = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/NotoNaskhArabic-subset.ttf"));
+        std::fs::copy(naskh, dir.join("NotoNaskhArabic-Regular.ttf")).unwrap();
+        FONTS_DIR.with(|d| *d.borrow_mut() = Some(dir.clone()));
+        dir
+    }
+
+    /// The text's own characters pick the writing system of a font whose collection says nothing.
+    #[test]
+    fn the_text_picks_the_script() {
+        assert_eq!(Script::of_text(&[' ', '1', '\u{0633}']), Some(Script::Arabic));
+        assert_eq!(Script::of_text(&['\u{06CC}']), Some(Script::Arabic));
+        assert_eq!(Script::of_text(&['\u{D55C}', '\u{4E00}']), Some(Script::Korean));
+        assert_eq!(Script::of_text(&['\u{3042}', '\u{4E00}']), Some(Script::Japanese));
+        assert_eq!(Script::of_text(&['\u{4E2D}']), Some(Script::SimplifiedChinese));
+        assert_eq!(Script::of_text(&['A', 'b', '\u{00E9}']), None);
+    }
+
+    /// Android's known names come first (bold first for bold text), then the other files whose
+    /// names say they are for the script; files for other scripts and non-fonts are left out.
+    #[test]
+    fn phone_fonts_lists_known_names_then_matching_files() {
+        let dir = std::env::temp_dir().join("pdfcraft-phone-fonts-list");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["NotoSansArabic-Medium.ttf", "NotoSansThai-Regular.ttf", "notes-arabic.txt", "NotoSansCJK-Regular.ttc"] {
+            std::fs::write(dir.join(f), b"").unwrap();
+        }
+        let arabic = phone_fonts(&dir, Script::Arabic, true);
+        assert_eq!(arabic[0], dir.join("NotoNaskhArabic-Bold.ttf"));
+        assert!(arabic.contains(&dir.join("NotoNaskhArabic-Regular.ttf")));
+        assert_eq!(arabic.last(), Some(&dir.join("NotoSansArabic-Medium.ttf")));
+        assert!(!arabic.iter().any(|p| p.ends_with("NotoSansThai-Regular.ttf") || p.ends_with("notes-arabic.txt")));
+        let cjk = phone_fonts(&dir, Script::Korean, false);
+        assert_eq!(cjk[0], dir.join("NotoSansCJK-Regular.ttc"));
+        assert_eq!(cjk.iter().filter(|p| p.ends_with("NotoSansCJK-Regular.ttc")).count(), 1);
+    }
+
+    /// A Persian font that isn't embedded (`Tahoma`, Identity) gets the phone's Arabic face.
+    #[test]
+    fn a_persian_font_gets_the_phones_arabic_face() {
+        phone_with_naskh();
+        let query = FallbackFontQuery { post_script_name: Some("Tahoma".into()), unicode_sample: vec![' ', '\u{0633}', '\u{06CC}'], ..FallbackFontQuery::default() };
+        let (bytes, index) = fallback(&query).expect("the phone's Arabic face");
+        let font = skrifa::FontRef::from_index(bytes.as_ref().as_ref(), index).unwrap();
+        assert!(font.charmap().map('\u{067E}').is_some());
+        let latin = FallbackFontQuery { post_script_name: Some("Tahoma".into()), unicode_sample: vec!['A'], ..FallbackFontQuery::default() };
+        assert!(fallback(&latin).is_none(), "Latin text keeps the standard substitutes");
+    }
+
+    /// The audit's file: Persian in a `Tahoma` it doesn't embed. Without a face for it the
+    /// glyph numbers of the missing font drew unrelated Latin letters; now the line is drawn with
+    /// the phone's Arabic face, in joined forms, and without that face it is left blank rather
+    /// than garbled.
+    #[test]
+    fn persian_text_in_a_font_that_isnt_embedded_is_drawn_with_the_phones_face() {
+        use crate::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
+        let pdf = Arc::new(include_bytes!("../tests/data/fa_nonembedded.pdf").to_vec());
+        let render = |config: RenderConfig| {
+            let out = PageRenderer::new(pdf.clone(), config).render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false });
+            assert!(out.error.is_none(), "{:?}", out.error);
+            out
+        };
+        // ink in the Persian line (y 790 pt from the bottom, 20 pt type, x 31 to 355)
+        let ink = |out: &crate::RenderedPage| {
+            let (w, h) = (out.width as usize, out.height as usize);
+            let rgba = out.rgba.to_vec();
+            let top = h - (842 - 52).min(h);
+            let mut n = 0;
+            for y in top.saturating_sub(20)..(top + 12).min(h) {
+                for x in 25..360.min(w) {
+                    if rgba[(y * w + x) * 4] < 128 {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let blank = render(RenderConfig::default());
+        assert_eq!(ink(&blank), 0, "no face for the text: nothing drawn, not Latin letters");
+        phone_with_naskh();
+        let drawn = render(RenderConfig::default().on_screen());
+        let n = ink(&drawn);
+        assert!(n > 400, "the Persian line has ink: {n}");
+        std::fs::write(std::env::temp_dir().join("pdfcraft-fa-nonembedded.rgba"), drawn.rgba.to_vec()).ok();
+    }
 
     const SCRIPTS: [Script; 4] = [Script::Japanese, Script::SimplifiedChinese, Script::TraditionalChinese, Script::Korean];
 

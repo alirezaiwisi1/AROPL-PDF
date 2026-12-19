@@ -52,6 +52,21 @@ class ViewerState(pages: List<PageSize>) {
 
     private var cachedLayout: DocLayout? = null
 
+    /**
+     * Two fingers are pinching. Whole pages then keep the level they had when it began on the way
+     * out, so a pinch-out doesn't re-render every page at each half octave it passes; the new
+     * level is asked for when the fingers lift.
+     */
+    var pinching by mutableStateOf(false)
+        private set
+    private var heldBaseLevel = 0
+
+    fun pinch(on: Boolean) {
+        if (on == pinching) return
+        if (on) heldBaseLevel = baseLevel()
+        pinching = on
+    }
+
     val layout: DocLayout
         get() {
             val c = cachedLayout
@@ -290,17 +305,46 @@ class ViewerState(pages: List<PageSize>) {
         return out
     }
 
-    /** Zoomed far out, whole pages are drawn from half-scale renders ([LOWRES_LEVEL]); many fit on screen. */
-    fun baseLevel(): Int = if (zoom < LOWRES_BELOW) LOWRES_LEVEL else 0
-
-    private fun baseRequest(i: Int, gen: Long, maxScale: Float): ImageRequest {
-        val level = baseLevel()
-        val factor = if (level == LOWRES_LEVEL) 0.5f else 1f
-        return ImageRequest(ImageKey(i, gen, level), min(layout.scaleOf(i) * factor, maxScale), null)
+    /**
+     * The level whole pages render at: 0 (fit-width's pixels) at fit-width and closer; zoomed out,
+     * one level per half octave, so a page always renders at the screen's own pixels or up to a
+     * half octave more, and is never stretched up or squeezed far down on screen (blurred text).
+     */
+    fun baseLevel(): Int {
+        val level = if (zoom >= 1f) 0 else ceil(ln(zoom) / ln(LEVEL_STEP)).toInt().coerceIn(MIN_BASE_LEVEL, 0)
+        return if (pinching) maxOf(level, heldBaseLevel) else level
     }
 
-    /** 0 at about zoom 1; then one level per half octave of zoom. */
-    fun detailLevel(): Int = if (zoom < 1.2f) 0 else ceil(ln(zoom) / ln(LEVEL_STEP)).toInt().coerceAtLeast(1)
+    /** The key of page [i]'s whole-page image at [level]. */
+    fun baseKey(i: Int, gen: Long, level: Int, maxScale: Float) = ImageKey(i, gen, level, -1, levelScale(i, level, maxScale))
+
+    private fun baseRequest(i: Int, gen: Long, maxScale: Float): ImageRequest {
+        val key = baseKey(i, gen, baseLevel(), maxScale)
+        return ImageRequest(key, key.scale, null)
+    }
+
+    /**
+     * The tiles of page [i] at [level] that cover the screen, as the canvas draws them: what
+     * [requests] asks for, or tiles would be looked up at one scale and placed at another.
+     */
+    fun tileKeysOnScreen(i: Int, gen: Long, level: Int, maxScale: Float): List<ImageKey> {
+        val r = pageRectOnScreen(i)
+        val s = levelScale(i, level, maxScale)
+        val k = pixelsPerPoint(i) / s
+        val page = pages[i]
+        val cols = (ceil(page.width * s).toInt() + TILE - 1) / TILE
+        val rows = (ceil(page.height * s).toInt() + TILE - 1) / TILE
+        val vx0 = ((0f - r.left) / k).coerceAtLeast(0f).toInt() / TILE
+        val vy0 = ((0f - r.top) / k).coerceAtLeast(0f).toInt() / TILE
+        val vx1 = ((viewW - r.left) / k).toInt() / TILE
+        val vy1 = ((viewH - r.top) / k).toInt() / TILE
+        val out = ArrayList<ImageKey>()
+        for (ty in vy0..minOf(vy1, rows - 1)) for (tx in vx0..minOf(vx1, cols - 1)) out.add(ImageKey(i, gen, level, ty * cols + tx, s))
+        return out
+    }
+
+    /** 0 up to just past fit-width (whole pages); then one level per half octave of zoom. */
+    fun detailLevel(): Int = if (zoom <= DETAIL_ABOVE) 0 else ceil(ln(zoom) / ln(LEVEL_STEP)).toInt().coerceAtLeast(1)
 
     /** The render scale (pixels per point) of tiles at [level] on page [i]. */
     fun levelScale(i: Int, level: Int, maxScale: Float): Float = min(layout.scaleOf(i) * LEVEL_STEP.pow(level), maxScale)
@@ -326,7 +370,7 @@ class ViewerState(pages: List<PageSize>) {
                 val w = min(TILE, pw - x)
                 val h = min(TILE, ph - y)
                 if (w <= 0 || h <= 0) continue
-                out.add(ImageRequest(ImageKey(i, gen, level, ty * cols + tx), s, TileRect(x.toUInt(), y.toUInt(), w.toUInt(), h.toUInt())))
+                out.add(ImageRequest(ImageKey(i, gen, level, ty * cols + tx, s), s, TileRect(x.toUInt(), y.toUInt(), w.toUInt(), h.toUInt())))
             }
         }
     }
@@ -340,8 +384,15 @@ class ViewerState(pages: List<PageSize>) {
 
         /** A pinch ending between this and fit-width springs back to fit-width. */
         const val SNAP_TO_FIT = 0.9f
+
+        /** Zoomed out past this, fewer pages around the view are rendered ahead. */
         const val LOWRES_BELOW = 0.6f
-        const val LOWRES_LEVEL = -1
+
+        /** The base level at the furthest zoom-out ([ZOOM_OUT_LIMIT] is two octaves). */
+        const val MIN_BASE_LEVEL = -4
+
+        /** Zoomed in past this, tiles at the zoom's own pixels replace the stretched whole page. */
+        const val DETAIL_ABOVE = 1.05f
         const val MAX_ZOOM = 10f
 
         /** What a zoom step adds or takes away (fit-width is 1), as the reference's step. */
