@@ -2381,33 +2381,22 @@ fn an_encrypted_documents_signature_graphic_is_encrypted_with_it() {
     }
 }
 
+/// A permissions (owner) password's restrictions are ignored: without it, a new field, a
+/// certifying signature and an existing field can all be signed, even where the settings allow
+/// only printing.
 #[test]
-fn encrypted_documents_are_signed_only_as_their_permissions_allow() {
+fn encrypted_documents_are_signed_without_the_permissions_password() {
     let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
     let trust = TrustStore { certs: vec![id.certificate.clone()] };
-    let base = protected(pdfcraft_cos::Algorithm::Aes256, FILL_AND_SIGN_ONLY);
-    let user = open_pw(&base, None);
-    let refused = |r: Result<Vec<u8>, SignError>, what: &str| match r {
-        Err(SignError::Pdf(m)) => assert!(m.contains(what) && m.contains("permissions password"), "{m}"),
-        other => panic!("expected a refusal, got {:?}", other.map(|b| b.len())),
-    };
-    // A new field is a form change the settings don't allow.
-    refused(pdfcraft_sign::sign(&user, &id, &opts()), "adding new signature fields");
-    // So is certifying, even in an existing field.
-    refused(pdfcraft_sign::sign(&user, &id, &SignOptions { field: Some("Approval".into()), certify: Some(2), ..opts() }), "certifying");
-    // Signing the existing field is allowed.
+    let user = open_pw(&protected(pdfcraft_cos::Algorithm::Aes256, FILL_AND_SIGN_ONLY), None);
     let signed = pdfcraft_sign::sign(&user, &id, &SignOptions { field: Some("Approval".into()), ..opts() }).unwrap();
     let s = signatures(&open_pw(&signed, None), &signed, &trust).into_iter().find(|s| s.signed).unwrap();
     assert_eq!((s.field.as_str(), s.status), ("Approval", Status::Valid), "{:?}", s.details);
-    // Settings that allow no form filling refuse even that (print only).
-    let print_only = open_pw(&protected(pdfcraft_cos::Algorithm::Aes256, -3900), None);
-    refused(pdfcraft_sign::sign(&print_only, &id, &SignOptions { field: Some("Approval".into()), ..opts() }), "signing");
-    // The owner may do anything: a new, certifying signature.
-    let owner = open_pw(&base, Some("owner"));
-    let certified = pdfcraft_sign::sign(&owner, &id, &SignOptions { certify: Some(2), ..opts() }).unwrap();
+    let certified = pdfcraft_sign::sign(&user, &id, &SignOptions { certify: Some(2), ..opts() }).unwrap();
     let s = signatures(&open_pw(&certified, None), &certified, &trust).into_iter().find(|s| s.signed).unwrap();
-    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
-    assert_eq!(s.certify, Some(2), "{:?}", s.details);
+    assert_eq!((s.status, s.certify), (Status::Valid, Some(2)), "{:?}", s.details);
+    let print_only = open_pw(&protected(pdfcraft_cos::Algorithm::Aes256, -3900), None);
+    assert!(pdfcraft_sign::sign(&print_only, &id, &SignOptions { field: Some("Approval".into()), ..opts() }).is_ok());
 }
 
 /// A security change that hasn't been saved would turn the signing save into a full rewrite that
@@ -2435,7 +2424,7 @@ fn encrypted_documents_take_a_document_timestamp() {
         .unwrap();
     assert_eq!((s.status, s.timestamp_time), (Status::Valid, Some(tsa.time)), "{:?}", s.details);
     let print_only = open_pw(&protected(pdfcraft_cos::Algorithm::Aes128, -3900), None);
-    assert!(matches!(pdfcraft_sign::timestamp_document(&print_only, &tsa, "D:20261006120000Z"), Err(SignError::Pdf(_))));
+    assert!(pdfcraft_sign::timestamp_document(&print_only, &tsa, "D:20261006120000Z").is_ok(), "restrictions are ignored");
 }
 
 /// A visible signature draws its details in Helvetica: a reason or location it can't draw is

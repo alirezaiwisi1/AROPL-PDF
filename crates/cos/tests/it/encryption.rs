@@ -98,11 +98,13 @@ fn every_algorithm_round_trips_and_hides_the_content() {
 }
 
 #[test]
-fn empty_user_password_opens_but_reports_restrictions() {
+fn empty_user_password_opens_unrestricted_but_keeps_the_files_permissions() {
     let bytes = Arc::new(protect(Algorithm::Aes256, "", "owner", 0b0100)); // print only
     let doc = Document::open(bytes.clone()).unwrap();
     let p = doc.permissions().unwrap();
-    assert!(p.print() && !p.modify() && !p.copy() && !p.assemble());
+    assert!(p.print() && p.modify() && p.copy() && p.assemble() && p.print_high_quality() && !p.owner, "owner restrictions are ignored");
+    let file = doc.security().unwrap().permissions();
+    assert!(file.print() && !file.modify() && !file.copy() && !file.assemble(), "the file's own /P");
     let owner = Document::open_with_password(bytes, Some("owner")).unwrap();
     assert!(owner.permissions().unwrap().modify(), "the owner may do everything");
     assert!(Document::open(Arc::new(fixture())).unwrap().permissions().is_none(), "unencrypted: no restrictions");
@@ -111,13 +113,13 @@ fn empty_user_password_opens_but_reports_restrictions() {
 #[test]
 fn the_permissions_password_unlocks_an_open_document() {
     for alg in ALL {
-        // Only a permissions password: opens without asking, restricted (#995).
+        // Only a permissions password: opens without asking (#995); its restrictions are ignored.
         let mut doc = Document::open(Arc::new(protect(alg, "", "perms", 0b0100))).unwrap();
         // Read something before unlocking: it must stay readable afterwards.
         assert_eq!(content(&doc), SECRET, "{alg:?}");
         assert_eq!(doc.unlock("").unwrap_err(), CosError::WrongPassword, "{alg:?}");
         assert_eq!(doc.unlock("nope").unwrap_err(), CosError::WrongPassword, "{alg:?}");
-        assert!(!doc.permissions().unwrap().modify(), "{alg:?}: still restricted");
+        assert!(doc.permissions().unwrap().modify() && doc.security().unwrap().auth() == Auth::User, "{alg:?}: not owner, yet unrestricted");
         doc.unlock("perms").unwrap();
         assert_eq!(doc.security().unwrap().auth(), Auth::Owner, "{alg:?}");
         assert!(doc.permissions().unwrap().modify(), "{alg:?}");

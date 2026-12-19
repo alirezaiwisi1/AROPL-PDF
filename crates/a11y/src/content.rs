@@ -177,7 +177,7 @@ fn doc_finding(sentence: &'static str) -> Vec<Finding> {
 pub(crate) fn document_rule(doc: &Document, rule: Rule, pages: &[Page], scan: &Scan) -> Vec<Finding> {
     let cat = catalog(doc);
     match rule {
-        Rule::PermissionFlag => match doc.permissions() {
+        Rule::PermissionFlag => match doc.security().map(|s| s.permissions()) {
             // The file's own setting, whichever password opened it.
             Some(p) if (p.bits >> 9) & 1 == 0 => doc_finding("The security settings don't allow screen readers to read the text"),
             _ => Vec::new(),

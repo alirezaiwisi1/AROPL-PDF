@@ -728,10 +728,10 @@ fn runs_without_words_count_against_the_comparison_bound() {
     assert_eq!(crate::audit(&doc, limits).expect("within the budget").len(), 1);
 }
 
-/// Covered text is document text: a document whose permissions withhold copying reports where
-/// its covers are but not what they hide, unless it was opened with the owner password.
+/// Covered text is document text. Permissions that withhold copying are ignored (no owner password
+/// needed), so the covered text is reported either way.
 #[test]
-fn copy_restricted_documents_withhold_covered_text() {
+fn copy_restricted_documents_report_covered_text_without_the_owner_password() {
     let content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n100 688 220 32 re f\n";
     let mut doc = open(one_page(content, ""));
     doc.set_encryption(&pdfcraft_cos::NewEncryption {
@@ -746,15 +746,9 @@ fn copy_restricted_documents_withhold_covered_text() {
     let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).expect("save"));
     let user = Document::open_with_password(bytes.clone(), None).expect("open");
     let findings = audit_redactions(&user).expect("audit must run");
-    assert_eq!(findings.len(), 1, "the cover is still reported: {findings:?}");
-    assert_eq!(findings[0].covered_text, "");
-    // The output bound counts the text reported and the finding's record, so withheld text
-    // costs only the record.
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET DATA 123");
     let record = std::mem::size_of::<AuditFinding>();
-    let nothing = crate::Limits { comparisons: usize::MAX, covered_text: record };
-    assert_eq!(crate::audit(&user, nothing).expect("withheld text is not output").len(), 1);
-    let none = crate::Limits { covered_text: record - 1, ..nothing };
-    assert!(matches!(crate::audit(&user, none), Err(crate::AuditError::TooMuchOutput)));
     let owner = Document::open_with_password(bytes, Some("owner")).expect("open");
     let findings = audit_redactions(&owner).expect("audit must run");
     assert_eq!(findings.len(), 1, "{findings:?}");
