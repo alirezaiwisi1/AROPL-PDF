@@ -1060,16 +1060,18 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         val at = prompt.at
         val size = toolPrefs.textSize
         val page = prompt.doc.info.pages.getOrNull(at.page) ?: return
-        // as the reference: lines that wrap where the page ends become real line breaks, and the box
-        // is as wide as its longest line (measured as the engine draws it, so it doesn't wrap again)
-        val (lines, width, height) = FreeTextLayout.layout(text, size, (page.width - at.x - 6f).coerceAtLeast(size * 4))
+        // Lines wrap at the page edge and the box fits the longest line as the engine measures it.
+        val rtl = text.any { it.code in 0x0600..0x06ff || it.code in 0x0750..0x077f || it.code in 0x08a0..0x0fff || it.code in 0x1780..0x17ff }
+        val room = if (rtl) at.x - 6f else page.width - at.x - 6f
+        val (lines, width, height) = FreeTextLayout.layout(text, size, room.coerceAtLeast(size * 4))
         val wrapped = lines.joinToString("\n")
-        val x1 = (at.x + width).coerceAtMost(page.width)
+        val x0 = if (rtl) (at.x - width).coerceAtLeast(0f) else at.x
+        val x1 = if (rtl) at.x else (at.x + width).coerceAtMost(page.width)
         val y1 = (at.y + height).coerceAtMost(page.height)
         runTool(
             prompt.doc, "comment_add",
             mapOf(
-                "page" to at.page + 1, "type" to "textbox", "rect" to listOf(at.x, at.y, x1, y1).map { it.toDouble() },
+                "page" to at.page + 1, "type" to "textbox", "rect" to listOf(x0, at.y, x1, y1).map { it.toDouble() },
                 "contents" to wrapped, "color" to toolPrefs.color(StyledTool.FreeText).hex(), "font_size" to size.toDouble(), "author" to author,
             ),
         )

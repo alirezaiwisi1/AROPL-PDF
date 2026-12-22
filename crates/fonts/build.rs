@@ -12,12 +12,14 @@ use std::path::PathBuf;
 #[path = "src/cjk_scripts.rs"]
 mod cjk_scripts;
 
-/// Build-script entry point: embed craft-fonts from `CRAFT_FONTS_DIR`, make a missing or invalid input fatal
-/// when `CRAFT_FONTS_REQUIRED` is set, and write `craft_fonts.rs` to `OUT_DIR`.
+/// Embed font inputs and write their generated Rust definitions to `OUT_DIR`.
 fn main() {
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_DIR");
     println!("cargo::rerun-if-env-changed=CRAFT_FONTS_REQUIRED");
+    println!("cargo::rerun-if-env-changed=PDFCRAFT_ARABIC_FONT");
+    println!("cargo::rerun-if-env-changed=PDFCRAFT_ARABIC_FONT_REQUIRED");
     let mut src = String::from("pub static CRAFT_FONTS: &[CraftFont] = &[\n");
+    let mut arabic = String::from("pub static PDF_ARABIC_FONT: Option<CraftFont> = ");
     let required = std::env::var_os("CRAFT_FONTS_REQUIRED").is_some();
     if let Some(dir) = std::env::var_os("CRAFT_FONTS_DIR").map(PathBuf::from) {
         match craft_fonts(&dir, required) {
@@ -28,10 +30,39 @@ fn main() {
     } else if required {
         println!("cargo::error=CRAFT_FONTS_REQUIRED is set but CRAFT_FONTS_DIR is missing");
     }
+    if let Some(path) = std::env::var_os("PDFCRAFT_ARABIC_FONT").map(PathBuf::from) {
+        match path.canonicalize() {
+            Ok(path) => {
+                println!("cargo::rerun-if-changed={}", path.display());
+                let _ = writeln!(
+                    arabic,
+                    "Some(CraftFont {{ family: \"Noto Sans Arabic\", style: \"Regular\", scripts: &[\"Arab\"], bytes: include_bytes!({:?}) }});",
+                    path.display().to_string(),
+                );
+            }
+            Err(e) if std::env::var_os("PDFCRAFT_ARABIC_FONT_REQUIRED").is_some() => {
+                println!("cargo::error=PDFCRAFT_ARABIC_FONT={}: {e}", path.display());
+                arabic.push_str("None;\n");
+            }
+            Err(e) => {
+                println!("cargo::warning=building without the PdfCraft Arabic font: {}: {e}", path.display());
+                arabic.push_str("None;\n");
+            }
+        }
+    } else if std::env::var_os("PDFCRAFT_ARABIC_FONT_REQUIRED").is_some() {
+        println!("cargo::error=PDFCRAFT_ARABIC_FONT_REQUIRED is set but PDFCRAFT_ARABIC_FONT is missing");
+        arabic.push_str("None;\n");
+    } else {
+        arabic.push_str("None;\n");
+    }
     src.push_str("];\n");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("craft_fonts.rs");
     if let Err(e) = std::fs::write(&out, src) {
         println!("cargo::error=writing {}: {e}", out.display());
+    }
+    let arabic_out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("pdf_arabic_font.rs");
+    if let Err(e) = std::fs::write(&arabic_out, arabic) {
+        println!("cargo::error=writing {}: {e}", arabic_out.display());
     }
 }
 

@@ -247,7 +247,13 @@ fun SearchTab(vm: AppViewModel) {
                 value = query, onValueChange = { query = it }, singleLine = true,
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { vm.addRecentSearch(query) }),
-                textStyle = TextStyle(fontFamily = Inter, fontSize = 16.sp, color = c.text), cursorBrush = SolidColor(c.accent),
+                textStyle = TextStyle(
+                    fontFamily = Inter,
+                    fontSize = 16.sp,
+                    color = c.text,
+                    textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrRtl,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                ), cursorBrush = SolidColor(c.accent),
                 modifier = Modifier.weight(1f).semantics { contentDescription = searchHint },
                 decorationBox = { inner -> Box { if (query.isEmpty()) Text(searchHint, color = c.textSecondary, fontSize = 16.sp); inner() } },
             )

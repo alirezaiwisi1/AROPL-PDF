@@ -464,7 +464,13 @@ fun PdfField(
             if (value.isEmpty()) Text(placeholder, color = c.textSecondary, fontSize = 16.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
             androidx.compose.foundation.text.BasicTextField(
                 value = value, onValueChange = onValue, singleLine = true,
-                textStyle = androidx.compose.ui.text.TextStyle(color = c.text, fontSize = 16.sp),
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    color = c.text,
+                    fontSize = 16.sp,
+                    textDirection = if (password) androidx.compose.ui.text.style.TextDirection.Ltr
+                    else androidx.compose.ui.text.style.TextDirection.ContentOrRtl,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                ),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFF378EF0)),
                 visualTransformation = if (password && !visible) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                 keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,

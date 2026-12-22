@@ -4005,6 +4005,18 @@ fn fill_and_sign_through_tools() {
 }
 
 #[test]
+fn persian_fill_text_anchors_its_right_edge_at_the_tap() {
+    let dir = workdir("fill-persian");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "fill_sign_add", json!({ "doc": doc, "page": 1, "type": "text", "at": [300, 400], "text": "سلام ۱۲۳" }));
+    let comments = ok(&mut a, "comment_list", json!({ "doc": doc }))["comments"].as_array().unwrap().clone();
+    let text = comments.iter().find(|c| c["contents"] == "سلام ۱۲۳").expect("Persian text is saved");
+    let rect = text["rect"].as_array().unwrap();
+    assert_eq!(rect[2].as_f64(), Some(300.0), "the tap is the right edge: {text}");
+}
+
+#[test]
 fn fill_sign_text_font_size_is_saved_and_validated() {
     let dir = workdir("fill-sign-text-size");
     let mut a = auto(&dir);

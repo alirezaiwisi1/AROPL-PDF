@@ -240,7 +240,13 @@ fun SearchBar(
                 value = query,
                 onValueChange = onQuery,
                 singleLine = true,
-                textStyle = TextStyle(fontFamily = Inter, fontSize = 17.sp, color = c.text),
+                textStyle = TextStyle(
+                    fontFamily = Inter,
+                    fontSize = 17.sp,
+                    color = c.text,
+                    textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrRtl,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                ),
                 cursorBrush = SolidColor(c.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = {

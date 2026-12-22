@@ -14,6 +14,7 @@ pub struct CraftFont {
 }
 
 include!(concat!(env!("OUT_DIR"), "/craft_fonts.rs"));
+include!(concat!(env!("OUT_DIR"), "/pdf_arabic_font.rs"));
 
 impl CraftFont {
     /// Whether the font is meant for `script` (ISO 15924, e.g. `"Jpan"`).
@@ -49,10 +50,10 @@ pub fn ui_arabic_fonts() -> Vec<&'static CraftFont> {
     arabic(CRAFT_FONTS.iter())
 }
 
-/// The face for Arabic text written into PDFs: the first `Arab` face. `None` when built without
-/// craft-fonts or when its revision has no Arabic face.
+/// The face for Arabic text written into PDFs: the separately supplied PDF face first, then the
+/// first `Arab` craft-fonts face. `None` when neither is available.
 pub fn document_arabic_font() -> Option<&'static CraftFont> {
-    ui_arabic_fonts().into_iter().next()
+    PDF_ARABIC_FONT.as_ref().or_else(|| ui_arabic_fonts().into_iter().next())
 }
 
 fn arabic<'a>(faces: impl IntoIterator<Item = &'a CraftFont>) -> Vec<&'a CraftFont> {
@@ -355,6 +356,7 @@ mod tests {
     #[test]
     fn craft_fonts_are_optional_and_consistent() {
         // Holds with or without CRAFT_FONTS_DIR.
+        assert_eq!(document_arabic_font().is_some(), PDF_ARABIC_FONT.is_some() || CRAFT_FONTS.iter().any(|f| f.covers("Arab")));
         assert_eq!(SHIPPORI_MINCHO.is_some(), CRAFT_FONTS.iter().any(|f| f.family == "Shippori Mincho" && f.style == "Regular"));
         assert_eq!(document_japanese_font().is_some(), CRAFT_FONTS.iter().any(|f| f.covers("Jpan")));
         let ui = ui_japanese_fonts();

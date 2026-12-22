@@ -548,6 +548,8 @@ private fun BoxScope.InlineEditor(vm: AppViewModel, doc: OpenDocument, para: Par
                     fontWeight = if (para.bold) FontWeight.Bold else FontWeight.Normal,
                     fontStyle = if (para.italic) FontStyle.Italic else FontStyle.Normal,
                     textDecoration = if (vm.editUnderline[para.page to para.number] == true) TextDecoration.Underline else null,
+                    textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrRtl,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Start,
                 ),
                 cursorBrush = SolidColor(SelectionBlue),
                 onTextLayout = { layout = it },

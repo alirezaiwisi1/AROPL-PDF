@@ -32,6 +32,10 @@ build input. `build.rs` embeds them as `CRAFT_FONTS` when the build sets
 `CRAFT_FONTS_DIR=<checkout>` (and fails if it can't while `CRAFT_FONTS_REQUIRED=1`, as releases
 set). Without that variable `CRAFT_FONTS` is empty and everything below copes:
 
+Android builds additionally embed the repository's licensed Noto Sans Arabic face through
+`PDFCRAFT_ARABIC_FONT` (`PDFCRAFT_ARABIC_FONT_REQUIRED=1` makes it mandatory). This is separate
+from the optional craft-fonts UI set and is used for shaped Arabic-script FreeText appearances.
+
 - `ui_japanese_fonts`: the `Jpan` faces for the interface, BIZ UDPGothic first.
 - `ui_chinese_fonts`: the `Hans` faces for the interface, in manifest order (without one,
   Chinese characters the Japanese faces lack show the replacement glyph).
@@ -79,7 +83,7 @@ needed.
 
 wasm32 builds embed only BIZ UDPGothic Regular and any `Arab`, `Telu`, `Hebr` or `Thai` face, to keep the web build small: the web build
 currently has no Chinese face, so Chinese there still shows the replacement glyph.
-Font files are never
+Optional craft-fonts files are never
 committed here (`AGENTS.md` §1.4).
 
 The full font subsystem (parsing, shaping, subsetting and embedding) arrives with M2.2/M7.

@@ -141,6 +141,28 @@ fn every_tool_creates_a_drawable_comment() {
     assert_eq!(all[1].reference(b"Popup"), entries[2].as_ref());
 }
 
+#[test]
+fn persian_textbox_is_shaped_and_right_aligned() {
+    if pdfcraft_fonts::document_arabic_font().is_none() {
+        eprintln!("skipping Persian annotation shaping: no Arabic face is embedded");
+        return;
+    }
+    let mut doc = fixture();
+    let mut annotation = new(0, Shape::TextBox { rect: [100.0, 600.0, 300.0, 650.0], font_size: 14.0 });
+    annotation.contents = "سلام، PDF ۱۲۳".into();
+    let index = add_annotation(&mut doc, &annotation, &meta("persian")).expect("adds");
+    let doc = reopen(&doc);
+    let text_box = &list(&doc, 0)[index];
+    let appearance = ap_content(&doc, text_box);
+    assert_eq!(text_box.int(b"Q"), Some(2));
+    assert!(appearance.contains(" m\n"), "glyph paths should be emitted");
+    assert!(!appearance.contains("/Helv"), "Arabic text is not emitted through Helvetica");
+    assert_eq!(appearance::undrawable_text(text_box), None);
+    let arabic = pdfcraft_fonts::document_arabic_font().expect("font is embedded");
+    let expected = pdfcraft_fonts::source_shaping::shape(arabic.bytes, "سلام ۱۲۳").expect("shapes").advance * 14.0;
+    assert_eq!(appearance::text_measure("سلام ۱۲۳")("سلام ۱۲۳", 14.0), expected);
+}
+
 /// #260 (page 7): Acrobat draws an Ink annotation as a smooth curve through its `/InkList`
 /// points, where PdfCraft drew straight segments between them. Three or more points now make a
 /// Catmull-Rom spline through every point (as cubic Béziers); two points stay a line, one a dot.

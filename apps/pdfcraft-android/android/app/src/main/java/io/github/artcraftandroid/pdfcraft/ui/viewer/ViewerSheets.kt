@@ -425,6 +425,10 @@ private fun UserBookmarkRow(name: String, page: Int, renaming: Boolean, onOpen: 
         if (renaming) {
             androidx.compose.material3.OutlinedTextField(
                 value = text, onValueChange = { text = it }, singleLine = true, modifier = Modifier.weight(1f),
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrRtl,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                ),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
                 keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onRenamed(text) }),
             )

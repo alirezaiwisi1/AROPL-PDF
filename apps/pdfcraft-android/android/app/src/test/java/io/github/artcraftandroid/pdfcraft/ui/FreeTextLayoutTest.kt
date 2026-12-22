@@ -35,4 +35,12 @@ class FreeTextLayoutTest {
         assertEquals("mmmmmmmmmm", lines.joinToString(""))
         lines.forEach { assertTrue(FreeTextLayout.width(it, 10f) <= 30f) }
     }
+
+    @Test
+    fun persianTextKeepsItsLettersWhenWrapped() {
+        val text = "سلام PDF ۱۲۳"
+        val lines = FreeTextLayout.wrap(text, 16f, 60f)
+        assertEquals(text, lines.joinToString(" "))
+        lines.forEach { assertTrue(FreeTextLayout.width(it, 16f) <= 60f) }
+    }
 }

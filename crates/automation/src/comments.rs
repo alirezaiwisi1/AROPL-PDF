@@ -549,13 +549,16 @@ impl Automation {
             return self.apply(a, edit);
         }
         let text_at = |t: &str| {
-            // Measured as the appearance draws it (in Inter when the standard fonts can't hold it).
+            // Measured as the appearance draws it (including shaped Arabic advances).
             let measure = pdfcraft_engine::annot_text::text_measure(t);
             let longest = t.lines().map(|line| measure(line, size)).fold(0.0, f64::max);
             let w = (longest + 8.0).clamp(20.0, 600.0);
             let rows = pdfcraft_engine::annot_text::wrap_with(t, size, w - 4.0, measure).len().max(1);
             let h = rows as f64 * size * 1.2 + 6.0;
-            let rect = pdfcraft_engine::text_box_at(i64::from(info.rotation), at, w, h).unwrap_or([at[0], at[1] - h, at[0] + w, at[1]]);
+            let rtl = t.chars().any(|c| matches!(u32::from(c), 0x0600..=0x06ff | 0x0750..=0x077f | 0x08a0..=0x0fff | 0x1780..=0x17ff));
+            let origin = if rtl { pdfcraft_engine::displayed_offset(i64::from(info.rotation), at, -w, 0.0) } else { at };
+            let rect =
+                pdfcraft_engine::text_box_at(i64::from(info.rotation), origin, w, h).unwrap_or([origin[0], origin[1] - h, origin[0] + w, origin[1]]);
             Shape::Typewriter { rect, font_size: size }
         };
         let (shape, contents) = match kind {

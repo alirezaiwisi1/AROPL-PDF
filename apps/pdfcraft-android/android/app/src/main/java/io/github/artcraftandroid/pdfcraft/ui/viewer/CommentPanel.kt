@@ -154,6 +154,10 @@ fun CommentPanel(vm: AppViewModel, doc: OpenDocument, c: CommentInfo) {
                         Column(Modifier.padding(start = 56.dp, end = 16.dp, top = 8.dp)) {
                             OutlinedTextField(
                                 value = text, onValueChange = { text = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
+                                textStyle = TextStyle(
+                                    textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrRtl,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                                ),
                                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = colors.toolAccent, cursorColor = colors.toolAccent),
                             )
                             Row {
@@ -214,7 +218,13 @@ fun CommentPanel(vm: AppViewModel, doc: OpenDocument, c: CommentInfo) {
                 ) {
                     BasicTextField(
                         value = reply, onValueChange = { reply = it }, maxLines = 3,
-                        textStyle = TextStyle(fontFamily = Inter, fontSize = 16.sp, color = colors.text),
+                        textStyle = TextStyle(
+                            fontFamily = Inter,
+                            fontSize = 16.sp,
+                            color = colors.text,
+                            textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrRtl,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                        ),
                         cursorBrush = SolidColor(colors.toolAccent),
                         modifier = Modifier.weight(1f).padding(vertical = 10.dp),
                         decorationBox = { inner ->

@@ -6,13 +6,28 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.artcraftandroid.pdfcraft.core.TextRange
 import io.github.artcraftandroid.pdfcraft.engine.Engine
+import java.text.Bidi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The selected text on one page, its rectangles (points), and the glyphs its two handles sit on. */
-data class Selection(val range: TextRange, val rects: List<FloatArray>, val startRect: FloatArray?, val endRect: FloatArray?)
+data class Selection(
+    val range: TextRange,
+    val rects: List<FloatArray>,
+    val startRect: FloatArray?,
+    val endRect: FloatArray?,
+    val startAtRight: Boolean = false,
+    val endAtRight: Boolean = false,
+)
+
+/** Whether a logical selection boundary is on the right in its visual bidirectional run. */
+internal fun selectionBoundaryAtRight(text: String, start: Boolean): Boolean {
+    if (text.isEmpty()) return false
+    val level = Bidi(text, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT).getLevelAt(if (start) 0 else text.lastIndex)
+    return if (start) level % 2 == 1 else level % 2 == 0
+}
 
 /**
  * Text selection: a long press selects the word under the finger, the handles at either end
@@ -89,15 +104,21 @@ class TextSelectionState(private val engine: Engine, private val doc: ULong, pri
     }
 
     private suspend fun show(range: TextRange) {
-        val (rects, s, e) = withContext(engine.commands) {
-            Triple(
-                engine.session.textRects(doc, range),
-                engine.session.glyphRect(doc, range.page, range.start),
-                engine.session.glyphRect(doc, range.page, if (range.end > range.start) range.end - 1u else range.start),
-            )
+        val (geometry, text) = withContext(engine.commands) {
+            val rects = engine.session.textRects(doc, range)
+            val s = engine.session.glyphRect(doc, range.page, range.start)
+            val e = engine.session.glyphRect(doc, range.page, if (range.end > range.start) range.end - 1u else range.start)
+            Triple(rects, s, e) to engine.session.textOf(doc, range)
         }
-        selection = Selection(range, rects.toList().chunked(4).filter { it.size == 4 }.map { it.toFloatArray() },
-            s.takeIf { it.size == 4 }?.toFloatArray(), e.takeIf { it.size == 4 }?.toFloatArray())
+        val (rects, s, e) = geometry
+        selection = Selection(
+            range,
+            rects.chunked(4).filter { it.size == 4 }.map { it.toFloatArray() },
+            s.takeIf { it.size == 4 }?.toFloatArray(),
+            e.takeIf { it.size == 4 }?.toFloatArray(),
+            selectionBoundaryAtRight(text, start = true),
+            selectionBoundaryAtRight(text, start = false),
+        )
     }
 
     suspend fun text(): String? {

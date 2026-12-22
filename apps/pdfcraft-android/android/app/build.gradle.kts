@@ -83,6 +83,8 @@ abstract class CargoNdkBuild : DefaultTask() {
         execOperations.exec {
             workingDir(workspaceDir.get())
             environment("ANDROID_NDK_HOME", ndkDir.get())
+            environment("PDFCRAFT_ARABIC_FONT", File(workspaceDir.get(), "apps/pdfcraft-android/craft-fonts/fonts/NotoSansArabic[wdth,wght].ttf").absolutePath)
+            environment("PDFCRAFT_ARABIC_FONT_REQUIRED", "1")
             environment("CARGO_ENCODED_RUSTFLAGS", remap.joinToString("\u001f"))
             commandLine(
                 listOf(cargo.get(), "ndk") + targets +
@@ -324,10 +326,11 @@ androidComponents {
         val licences = tasks.register<PdfcraftAssets>("pdfcraftLicences$name") {
             // the Licences screen shows each (the Adobe CMaps' notice, from a crates.io crate, is a
             // plain asset: app/src/main/assets/licences)
-            val map = mapOf(
+            val map: Map<File, String> = mapOf(
                 File(assetsDir, "fonts/OFL-Inter.txt") to "licences/OFL-Inter.txt",
                 File(assetsDir, "icons/LICENSE-lucide.txt") to "licences/LICENSE-lucide.txt",
                 File(assetsDir, "fonts/OFL-DancingScript.txt") to "licences/OFL-DancingScript.txt",
+                File(cargoWorkspaceDir, "apps/pdfcraft-android/craft-fonts/OFL.txt") to "licences/OFL-NotoSansArabic.txt",
                 File(cargoWorkspaceDir, "vendor/hayro-interpret/assets/LICENSE_FOXIT") to "licences/LICENSE-foxit.txt",
             )
             files.from(map.keys)

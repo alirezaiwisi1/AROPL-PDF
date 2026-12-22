@@ -121,14 +121,36 @@ class ReadAloud(
     var language by mutableStateOf<Locale>(Locale.getDefault())
         private set
 
+    /** Updated after TextToSpeech initialization so the language sheet can observe its voices. */
+    var availableLanguages by mutableStateOf<List<Locale>>(emptyList())
+        private set
+
     /** The languages the phone's voice can read, by name. */
-    fun languages(): List<Locale> = runCatching { tts.availableLanguages.orEmpty().sortedBy { it.getDisplayName(Locale.getDefault()) } }.getOrDefault(emptyList())
+    fun languages(): List<Locale> {
+        val reported = runCatching { tts.availableLanguages.orEmpty().toList() }.getOrDefault(emptyList())
+        val voices = runCatching { tts.voices.orEmpty().map { it.locale } }.getOrDefault(emptyList())
+        val active = runCatching { tts.voice?.locale }.getOrNull()
+            ?: runCatching { tts.language }.getOrNull()
+        val candidates = voices + listOfNotNull(active)
+        val supported = listOfNotNull(persianFallback(candidates) { candidate ->
+            runCatching { tts.isLanguageAvailable(candidate) >= TextToSpeech.LANG_AVAILABLE }.getOrDefault(false)
+        })
+        return mergeReadAloudLanguages(reported, supported)
+            .sortedBy { it.getDisplayName(Locale.getDefault()).lowercase(Locale.getDefault()) }
+    }
 
     /** Read in [locale] from now on (remembered), going on from where the voice is. */
     fun chooseLanguage(locale: Locale) {
         language = locale
+        val voice = runCatching {
+            tts.voices.orEmpty().firstOrNull { candidate ->
+                sameReadAloudLanguage(candidate.locale, locale)
+            }
+        }.getOrNull()
+        if (voice != null) tts.voice = voice
         tts.language = locale
         prefs(prefsCtx).edit().putString("lang", locale.toLanguageTag()).apply()
+        availableLanguages = languages()
         if (playing) speakCurrent()
     }
 
@@ -153,9 +175,18 @@ class ReadAloud(
                 return@launch
             }
             ready = true
-            // the language chosen before (Voice), else the phone's
-            tts.language = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
-            language = tts.language ?: Locale.getDefault()
+            // Preserve the engine's configured default unless the user chose a Read aloud language.
+            prefs(prefsCtx).getString("lang", null)?.let { tag ->
+                val chosen = Locale.forLanguageTag(tag)
+                runCatching {
+                    tts.voices.orEmpty().firstOrNull { sameReadAloudLanguage(it.locale, chosen) }?.let { tts.voice = it }
+                    tts.language = chosen
+                }
+            }
+            language = runCatching { tts.voice?.locale }.getOrNull()
+                ?: runCatching { tts.language }.getOrNull()
+                ?: Locale.getDefault()
+            availableLanguages = languages()
             tts.setSpeechRate(speed)
             loadPage(page)
             placeStart()
@@ -622,7 +653,7 @@ private fun ReadAloudFull(vm: io.github.artcraftandroid.pdfcraft.ui.AppViewModel
 @Composable
 private fun LanguageSheet(r: ReadAloud, onVoiceSettings: () -> Unit, onDismiss: () -> Unit) {
     val c = pdfColors
-    val langs = remember { r.languages() }
+    val langs = r.availableLanguages
     // opened at the language in use (a couple of rows above it showing)
     val current = remember(langs, r.language) { languageIndex(langs, r.language) }
     val list = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (current - 2).coerceAtLeast(0))
@@ -645,11 +676,49 @@ private fun LanguageSheet(r: ReadAloud, onVoiceSettings: () -> Unit, onDismiss: 
  * -1 when it isn't there.
  */
 internal fun languageIndex(langs: List<Locale>, current: Locale): Int {
-    fun Locale.lang() = runCatching { isO3Language }.getOrDefault(language).lowercase(Locale.ROOT)
+    fun Locale.lang() = readAloudLanguageCode(this)
     fun Locale.place() = runCatching { isO3Country }.getOrDefault(country).uppercase(Locale.ROOT)
     val exact = langs.indexOfFirst { it.lang() == current.lang() && it.place() == current.place() }
     return if (exact >= 0) exact else langs.indexOfFirst { it.lang() == current.lang() }
 }
+
+/** Merge engine-reported locales with locales supported through a voice or availability probe. */
+internal fun mergeReadAloudLanguages(reported: Collection<Locale>, supported: Collection<Locale>): List<Locale> {
+    fun Locale.key(): String =
+        "${readAloudLanguageCode(this)}-${country.uppercase(Locale.ROOT)}"
+
+    val merged = LinkedHashMap<String, Locale>()
+    reported.forEach { locale ->
+        merged.putIfAbsent(locale.key(), locale)
+    }
+    supported.forEach { locale ->
+        val languageOnly = readAloudLanguageCode(locale)
+        val exact = locale.key()
+        val duplicate = merged.keys.any { key ->
+            key.startsWith("$languageOnly-")
+        }
+        if (!duplicate) merged.putIfAbsent(exact, locale)
+    }
+    return merged.values.toList()
+}
+
+/** Add Persian only when a Persian voice exists or the engine explicitly reports Persian support. */
+internal fun persianFallback(
+    voiceLocales: Collection<Locale>,
+    engineSupports: (Locale) -> Boolean,
+): Locale? {
+    voiceLocales.firstOrNull { readAloudLanguageCode(it) == "fa" }?.let { return it }
+    val candidates = listOf(Locale.forLanguageTag("fa-IR"), Locale.forLanguageTag("fa"))
+    return candidates.firstOrNull(engineSupports)
+}
+
+private fun readAloudLanguageCode(locale: Locale): String {
+    val code = runCatching { locale.isO3Language }.getOrDefault(locale.language).lowercase(Locale.ROOT)
+    return if (code == "fa" || code == "fas" || code == "per") "fa" else code
+}
+
+private fun sameReadAloudLanguage(first: Locale, second: Locale): Boolean =
+    readAloudLanguageCode(first) == readAloudLanguageCode(second)
 
 private fun readClock(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)

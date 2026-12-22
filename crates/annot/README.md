@@ -12,10 +12,12 @@ Comments (annotations), ISO 32000-2 §12.5. Layer L3, depends on `pdfcraft-cos`,
   A line's leader lines (`/LL`, `/LLE`, `/LLO`) and caption (`/Cap`, `/CP`, `/CO`) are drawn as
   ISO 32000-2 Table 178 places them, the caption in black Helvetica 10.
   Note icons are PdfCraft's own drawings. Text boxes use standard Helvetica (WinAnsi), with
-  line breaking by approximate Helvetica proportions (no font program is bundled); a text box,
+  line breaking by Helvetica proportions; a text box,
   callout or Fill & Sign text with letters WinAnsi can't hold but the bundled Inter can (Turkish,
   Polish, Greek, Cyrillic, …) is drawn as Inter's outlines and measured by Inter
-  (`appearance::text_measure`). Text neither can draw (in a text box, callout, Fill & Sign text,
+  (`appearance::text_measure`). Android builds also bundle Noto Sans Arabic, used with
+  bidirectional shaping and glyph outlines for Persian/Arabic text in text boxes, callouts and
+  Fill & Sign. Text neither can draw (in a text box, callout, Fill & Sign text,
   line caption, measurement label or dynamic stamp's by-line;
   `appearance::undrawable_text`) is kept as typed and drawn as `?`, and the comment is marked with
   the first such character (`pdfcraft_fonts::UNDRAWN_MARK`) so the engine reports the edit and

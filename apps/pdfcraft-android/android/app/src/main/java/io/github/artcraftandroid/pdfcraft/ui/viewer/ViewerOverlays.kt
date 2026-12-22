@@ -213,16 +213,25 @@ fun BoxScope.SelectionMenu(vm: AppViewModel, doc: OpenDocument, sel: Selection) 
     val c = pdfColors
     val density = LocalDensity.current
     val page = sel.range.page.toInt()
-    val first = sel.rects.firstOrNull() ?: return
-    val last = sel.rects.lastOrNull() ?: return
-    val top = doc.viewer.pageToScreen(page, first[0], first[1])
-    val bottom = doc.viewer.pageToScreen(page, last[2], last[3])
+    if (sel.rects.isEmpty()) return
+    val corners = sel.rects.flatMap { r ->
+        listOf(
+            doc.viewer.pageToScreen(page, r[0], r[1]),
+            doc.viewer.pageToScreen(page, r[2], r[1]),
+            doc.viewer.pageToScreen(page, r[0], r[3]),
+            doc.viewer.pageToScreen(page, r[2], r[3]),
+        )
+    }
+    val left = corners.minOf { it.x }
+    val right = corners.maxOf { it.x }
+    val top = corners.minOf { it.y }
+    val bottom = corners.maxOf { it.y }
     var menuSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
     val margin = with(density) { 29.dp.toPx() }
     val maxBottom = doc.viewer.viewH - doc.viewer.padBottom
-    val below = bottom.y + margin
-    val y = if (below + menuSize.height < maxBottom) below else (top.y - margin - menuSize.height).coerceAtLeast(doc.viewer.padTop)
-    val x = ((top.x + bottom.x) / 2f - menuSize.width / 2f).coerceIn(with(density) { 8.dp.toPx() }, (doc.viewer.viewW - menuSize.width - with(density) { 8.dp.toPx() }).coerceAtLeast(0f))
+    val below = bottom + margin
+    val y = if (below + menuSize.height < maxBottom) below else (top - margin - menuSize.height).coerceAtLeast(doc.viewer.padTop)
+    val x = ((left + right) / 2f - menuSize.width / 2f).coerceIn(with(density) { 8.dp.toPx() }, (doc.viewer.viewW - menuSize.width - with(density) { 8.dp.toPx() }).coerceAtLeast(0f))
     val allowed = doc.info.allowsAnnotation
     val prefs = vm.toolPrefs
     fun markup(m: TextMarkup) {
@@ -319,7 +328,12 @@ private fun InlineNoteBar(hint: String, onDismiss: () -> Unit, onPost: (String) 
         ) {
             BasicTextField(
                 value = text, onValueChange = { text = it }, maxLines = 3,
-                textStyle = androidx.compose.ui.text.TextStyle(color = c.text, fontSize = 17.sp),
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    color = c.text,
+                    fontSize = 17.sp,
+                    textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrRtl,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                ),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(c.toolAccent),
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 15.dp, bottom = 15.dp).focusRequester(focus)
                     .semantics { contentDescription = hint },
@@ -378,7 +392,12 @@ fun BoxScope.TextEntry(vm: AppViewModel, prompt: TextPrompt, onDone: (TextPrompt
         androidx.compose.foundation.text.BasicTextField(
             value = text,
             onValueChange = { text = it },
-            textStyle = androidx.compose.ui.text.TextStyle(color = color, fontSize = sizeSp),
+            textStyle = androidx.compose.ui.text.TextStyle(
+                color = color,
+                fontSize = sizeSp,
+                textDirection = androidx.compose.ui.text.style.TextDirection.ContentOrRtl,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+            ),
             cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accent),
             modifier = Modifier
                 .widthIn(min = 80.dp, max = 320.dp)
@@ -416,8 +435,9 @@ fun BoxScope.SelectionHandles(doc: OpenDocument, sel: Selection) {
     val endLabel = stringResource(R.string.viewer_selection_end)
     for (start in listOf(true, false)) {
         val r = (if (start) sel.startRect else sel.endRect) ?: continue
+        val atRight = if (start) sel.startAtRight else sel.endAtRight
         // the handle hangs from the line's bottom, at its outer edge
-        val anchor = doc.viewer.pageToScreen(page, if (start) r[0] else r[2], r[3])
+        val anchor = doc.viewer.pageToScreen(page, if (atRight) r[2] else r[0], r[3])
         val lineHeight = doc.viewer.pageToScreen(page, r[0], r[3]).y - doc.viewer.pageToScreen(page, r[0], r[1]).y
         var drag by remember(sel.range, start) { mutableStateOf(Offset.Zero) }
         Box(
@@ -443,7 +463,7 @@ fun BoxScope.SelectionHandles(doc: OpenDocument, sel: Selection) {
                 val rad = this.size.width / 2f
                 drawCircle(blue, rad, Offset(rad, rad * 1.1f))
                 // the point of the drop reaches up to the text
-                drawRect(blue, topLeft = if (start) Offset(rad, 0f) else Offset(0f, 0f), size = androidx.compose.ui.geometry.Size(rad, rad))
+                drawRect(blue, topLeft = if (atRight) Offset(0f, 0f) else Offset(rad, 0f), size = androidx.compose.ui.geometry.Size(rad, rad))
             }
         }
     }
