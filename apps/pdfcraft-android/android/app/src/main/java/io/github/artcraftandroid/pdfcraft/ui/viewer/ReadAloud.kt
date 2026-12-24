@@ -143,7 +143,7 @@ class ReadAloud(
     fun engines(): List<TextToSpeech.EngineInfo> = runCatching { tts.engines.orEmpty().sortedBy { it.label.lowercase(Locale.getDefault()) } }.getOrDefault(emptyList())
 
     /** The speech engine the voice reads on (null: the phone's default), for a row's check mark. */
-    fun engineInUse(): String? = ttsEngine ?: tts.defaultEngine?.name
+    fun engineInUse(): String? = ttsEngine ?: tts.defaultEngine
 
     /** Read on engine [name] from now on (remembered), going on from where the voice is. */
     fun chooseEngine(name: String?) {
@@ -181,29 +181,17 @@ class ReadAloud(
     private var base = 0
     private var ready = false
 
+    /** The voice's generation: one per [makeVoice], so a voice swapped out before its engine
+     *  finished connecting never reports itself ready over the new one. */
+    private var voiceGen = 0
+
     private var tts: TextToSpeech = makeVoice(true)
 
-    /** A voice on [ttsEngine] (null: the phone's default engine), starting the reading when
-     *  [start], or resuming it if it was going, once the engine is ready. */
+    /** A voice on [ttsEngine] (null: the phone's default engine), starting the reading when [start],
+     *  or resuming it if it was going, once the engine is ready. */
     private fun makeVoice(start: Boolean): TextToSpeech {
-        val voice = TextToSpeech(context.applicationContext, { status ->
-            scope.launch {
-                if (voice !== tts) return@launch // swapped for another engine while connecting
-                if (status != TextToSpeech.SUCCESS) {
-                    problem = text(R.string.read_aloud_no_voice)
-                    return@launch
-                }
-                ready = true
-                // the language chosen before (Voice), else the phone's
-                voice.language = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
-                language = voice.language ?: Locale.getDefault()
-                voice.setSpeechRate(speed)
-                enginesStamp++
-                loadPage(page)
-                placeStart()
-                if (start) play() else if (playing) speakCurrent()
-            }
-        }, ttsEngine)
+        val gen = ++voiceGen
+        val voice = TextToSpeech(prefsCtx, { status -> onVoiceReady(gen, start, status) }, ttsEngine)
         voice.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
 
@@ -228,6 +216,26 @@ class ReadAloud(
             }
         })
         return voice
+    }
+
+    /** The engine of the voice's [gen] generation came back: start or resume the reading. */
+    private fun onVoiceReady(gen: Int, start: Boolean, status: Int) {
+        scope.launch {
+            if (gen != voiceGen) return@launch // a newer voice has taken over
+            if (status != TextToSpeech.SUCCESS) {
+                problem = text(R.string.read_aloud_no_voice)
+                return@launch
+            }
+            ready = true
+            // the language chosen before (Voice), else the phone's
+            tts.language = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
+            language = tts.language ?: Locale.getDefault()
+            tts.setSpeechRate(speed)
+            enginesStamp++
+            loadPage(page)
+            placeStart()
+            if (start) play() else if (playing) speakCurrent()
+        }
     }
 
     /** The document's words (CJK characters count one each), once counted; 250 a page until then. */
