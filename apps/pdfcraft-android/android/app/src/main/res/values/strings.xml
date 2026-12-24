@@ -491,6 +491,7 @@
     <string name="read_aloud_voice">Voice</string>
     <string name="read_aloud_choose_language">Choose language</string>
     <string name="read_aloud_voice_settings">Voice settings</string>
+    <string name="read_aloud_engine">Speech engine</string>
 
     <!-- Voice comments: recording -->
     <string name="voice_record_comment">Record voice comment</string>
