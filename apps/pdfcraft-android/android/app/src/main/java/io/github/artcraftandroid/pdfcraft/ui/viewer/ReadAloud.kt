@@ -121,8 +121,8 @@ class ReadAloud(
     var language by mutableStateOf<Locale>(Locale.getDefault())
         private set
 
-    /** The engine the voice reads on, by package name (null: the phone's default). */
-    var engine by mutableStateOf(prefs(context).getString("engine", null))
+    /** The speech engine the voice reads on, by package name (null: the phone's default). */
+    var ttsEngine by mutableStateOf(prefs(context).getString("engine", null))
         private set
 
     /** Bumped whenever the voice's language and engine lists change (a swap, or the engine
@@ -135,15 +135,15 @@ class ReadAloud(
         // the saved and the phone's languages are offered too: an engine can support a language
         // (LANG_AVAILABLE) without reporting a voice for its country, which Android's list leaves out
         val saved = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) }
-        offeredLanguages(tts.availableLanguages.orEmpty(), listOfNotNull(saved, Locale.getDefault())) { tts.isLanguageAvailable(it) }
+        offeredLanguages(tts.availableLanguages.orEmpty().toList(), listOfNotNull(saved, Locale.getDefault())) { tts.isLanguageAvailable(it) }
             .sortedBy { it.getDisplayName(Locale.getDefault()) }
     }.getOrDefault(emptyList())
 
-    /** The engines the phone can read out with, by name. */
+    /** The speech engines the phone can read out with, by name. */
     fun engines(): List<TextToSpeech.EngineInfo> = runCatching { tts.engines.orEmpty().sortedBy { it.label.lowercase(Locale.getDefault()) } }.getOrDefault(emptyList())
 
-    /** The engine the voice reads on (null: the phone's default), for a row's check mark. */
-    fun engineInUse(): String? = engine ?: tts.defaultEngine?.name
+    /** The speech engine the voice reads on (null: the phone's default), for a row's check mark. */
+    fun engineInUse(): String? = ttsEngine ?: tts.defaultEngine?.name
 
     /** Read on engine [name] from now on (remembered), going on from where the voice is. */
     fun chooseEngine(name: String?) {
@@ -152,7 +152,7 @@ class ReadAloud(
         val old = tts
         playing = false
         prefs(prefsCtx).edit().putString("engine", name).apply()
-        engine = name
+        ttsEngine = name
         enginesStamp++
         tts = makeVoice(resume)
         old.stop()
@@ -183,8 +183,8 @@ class ReadAloud(
 
     private var tts: TextToSpeech = makeVoice(true)
 
-    /** A voice on [engine] (null: the phone's default engine), starting the reading when [start],
-     *  or resuming it if it was going, once the engine is ready. */
+    /** A voice on [ttsEngine] (null: the phone's default engine), starting the reading when
+     *  [start], or resuming it if it was going, once the engine is ready. */
     private fun makeVoice(start: Boolean): TextToSpeech {
         val voice = TextToSpeech(context.applicationContext, { status ->
             scope.launch {
@@ -203,7 +203,7 @@ class ReadAloud(
                 placeStart()
                 if (start) play() else if (playing) speakCurrent()
             }
-        }, engine)
+        }, ttsEngine)
         voice.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
 
