@@ -481,6 +481,7 @@
     <string name="read_aloud_voice">Stimme</string>
     <string name="read_aloud_choose_language">Sprache auswählen</string>
     <string name="read_aloud_voice_settings">Spracheinstellungen</string>
+    <string name="read_aloud_engine">Text-in-Sprache-Engine</string>
 
     <!-- Voice comments: recording -->
     <string name="voice_record_comment">Sprachkommentar aufnehmen</string>

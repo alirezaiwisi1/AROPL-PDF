@@ -121,8 +121,43 @@ class ReadAloud(
     var language by mutableStateOf<Locale>(Locale.getDefault())
         private set
 
-    /** The languages the phone's voice can read, by name. */
-    fun languages(): List<Locale> = runCatching { tts.availableLanguages.orEmpty().sortedBy { it.getDisplayName(Locale.getDefault()) } }.getOrDefault(emptyList())
+    /** The speech engine the voice reads on, by package name (null: the phone's default). */
+    var ttsEngine by mutableStateOf(prefs(context).getString("engine", null))
+        private set
+
+    /** Bumped whenever the voice's language and engine lists change (a swap, or the engine
+     *  coming ready), so the sheet re-reads them. */
+    var enginesStamp by mutableIntStateOf(0)
+        private set
+
+    /** The languages the voice can read, by name. */
+    fun languages(): List<Locale> = runCatching {
+        // the saved and the phone's languages are offered too: an engine can support a language
+        // (LANG_AVAILABLE) without reporting a voice for its country, which Android's list leaves out
+        val saved = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) }
+        offeredLanguages(tts.availableLanguages.orEmpty().toList(), listOfNotNull(saved, Locale.getDefault())) { tts.isLanguageAvailable(it) }
+            .sortedBy { it.getDisplayName(Locale.getDefault()) }
+    }.getOrDefault(emptyList())
+
+    /** The speech engines the phone can read out with, by name. */
+    fun engines(): List<TextToSpeech.EngineInfo> = runCatching { tts.engines.orEmpty().sortedBy { it.label.lowercase(Locale.getDefault()) } }.getOrDefault(emptyList())
+
+    /** The speech engine the voice reads on (null: the phone's default), for a row's check mark. */
+    fun engineInUse(): String? = ttsEngine ?: tts.defaultEngine
+
+    /** Read on engine [name] from now on (remembered), going on from where the voice is. */
+    fun chooseEngine(name: String?) {
+        if (name == engineInUse()) return
+        val resume = playing
+        val old = tts
+        playing = false
+        prefs(prefsCtx).edit().putString("engine", name).apply()
+        ttsEngine = name
+        enginesStamp++
+        tts = makeVoice(resume)
+        old.stop()
+        old.shutdown()
+    }
 
     /** Read in [locale] from now on (remembered), going on from where the voice is. */
     fun chooseLanguage(locale: Locale) {
@@ -146,34 +181,18 @@ class ReadAloud(
     private var base = 0
     private var ready = false
 
-    private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
-        scope.launch {
-            if (status != TextToSpeech.SUCCESS) {
-                problem = text(R.string.read_aloud_no_voice)
-                return@launch
-            }
-            ready = true
-            // the language chosen before (Voice), else the phone's
-            tts.language = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
-            language = tts.language ?: Locale.getDefault()
-            tts.setSpeechRate(speed)
-            loadPage(page)
-            placeStart()
-            play()
-        }
-    }
+    /** The voice's generation: one per [makeVoice], so a voice swapped out before its engine
+     *  finished connecting never reports itself ready over the new one. */
+    private var voiceGen = 0
 
-    /** The document's words (CJK characters count one each), once counted; 250 a page until then. */
-    private var totalWords by mutableIntStateOf(0)
+    private var tts: TextToSpeech = makeVoice(true)
 
-    init {
-        // count the words of every page for the time estimate, as the reference does
-        scope.launch {
-            totalWords = withContext(Dispatchers.Default) {
-                (0 until doc.pageCount).sumOf { p -> countWords(runCatching { engine.session.pagePlainText(doc.id, p.toUInt()) }.getOrDefault("")) }
-            }
-        }
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+    /** A voice on [ttsEngine] (null: the phone's default engine), starting the reading when [start],
+     *  or resuming it if it was going, once the engine is ready. */
+    private fun makeVoice(start: Boolean): TextToSpeech {
+        val gen = ++voiceGen
+        val voice = TextToSpeech(prefsCtx, { status -> onVoiceReady(gen, start, status) }, ttsEngine)
+        voice.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
 
             @Deprecated("Deprecated in Java")
@@ -196,6 +215,39 @@ class ReadAloud(
                 }
             }
         })
+        return voice
+    }
+
+    /** The engine of the voice's [gen] generation came back: start or resume the reading. */
+    private fun onVoiceReady(gen: Int, start: Boolean, status: Int) {
+        scope.launch {
+            if (gen != voiceGen) return@launch // a newer voice has taken over
+            if (status != TextToSpeech.SUCCESS) {
+                problem = text(R.string.read_aloud_no_voice)
+                return@launch
+            }
+            ready = true
+            // the language chosen before (Voice), else the phone's
+            tts.language = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
+            language = tts.language ?: Locale.getDefault()
+            tts.setSpeechRate(speed)
+            enginesStamp++
+            loadPage(page)
+            placeStart()
+            if (start) play() else if (playing) speakCurrent()
+        }
+    }
+
+    /** The document's words (CJK characters count one each), once counted; 250 a page until then. */
+    private var totalWords by mutableIntStateOf(0)
+
+    init {
+        // count the words of every page for the time estimate, as the reference does
+        scope.launch {
+            totalWords = withContext(Dispatchers.Default) {
+                (0 until doc.pageCount).sumOf { p -> countWords(runCatching { engine.session.pagePlainText(doc.id, p.toUInt()) }.getOrDefault("")) }
+            }
+        }
     }
 
     private fun utteranceFor() = "p$page-$index-$base"
@@ -618,11 +670,14 @@ private fun ReadAloudFull(vm: io.github.artcraftandroid.pdfcraft.ui.AppViewModel
     }
 }
 
-/** Choose the language to read in: the ones the phone's voice has, then its voice settings. */
+/** Choose the language to read in: the ones the voice has, then the engine behind it, then its
+ *  voice settings. */
 @Composable
 private fun LanguageSheet(r: ReadAloud, onVoiceSettings: () -> Unit, onDismiss: () -> Unit) {
     val c = pdfColors
-    val langs = remember { r.languages() }
+    val langs = remember(r.enginesStamp) { r.languages() }
+    val engines = remember(r.enginesStamp) { r.engines() }
+    val inUse = remember(r.enginesStamp) { r.engineInUse() }
     // opened at the language in use (a couple of rows above it showing)
     val current = remember(langs, r.language) { languageIndex(langs, r.language) }
     val list = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (current - 2).coerceAtLeast(0))
@@ -633,6 +688,13 @@ private fun LanguageSheet(r: ReadAloud, onVoiceSettings: () -> Unit, onDismiss: 
                 val l = langs[i]
                 io.github.artcraftandroid.pdfcraft.ui.SheetRow(null, l.getDisplayName(Locale.getDefault()), { r.chooseLanguage(l); onDismiss() }, checked = i == current)
             }
+        }
+        // the engine the languages come from: an engine that reports no voice for a language it
+        // reads (and the phone's default, which some settings won't change) is picked here
+        io.github.artcraftandroid.pdfcraft.ui.SheetDivider(vertical = 8.dp)
+        Text(stringResource(R.string.read_aloud_engine), color = c.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 4.dp))
+        engines.forEach { e ->
+            io.github.artcraftandroid.pdfcraft.ui.SheetRow(LucideIcons.Volume2, e.label, { r.chooseEngine(e.name) }, checked = e.name == inUse)
         }
         io.github.artcraftandroid.pdfcraft.ui.SheetRow(LucideIcons.Settings, stringResource(R.string.read_aloud_voice_settings), onVoiceSettings)
         Spacer(Modifier.height(8.dp))
@@ -649,6 +711,21 @@ internal fun languageIndex(langs: List<Locale>, current: Locale): Int {
     fun Locale.place() = runCatching { isO3Country }.getOrDefault(country).uppercase(Locale.ROOT)
     val exact = langs.indexOfFirst { it.lang() == current.lang() && it.place() == current.place() }
     return if (exact >= 0) exact else langs.indexOfFirst { it.lang() == current.lang() }
+}
+
+/**
+ * The languages to offer: [listed], the locales of the voices the engine reports, plus the
+ * [candidates] the engine says it can read ([probe] returns its LANG_* code; an engine can answer
+ * LANG_AVAILABLE for a language but never report a voice for its country, which Android's voice
+ * list then leaves out) without a duplicate language and country.
+ */
+internal fun offeredLanguages(listed: List<Locale>, candidates: List<Locale>, probe: (Locale) -> Int): List<Locale> {
+    val out = listed.toMutableList()
+    for (c in candidates) {
+        // TextToSpeech.LANG_AVAILABLE is 0; LANG_MISSING_DATA (-1) and LANG_NOT_SUPPORTED (-2) are below it
+        if (probe(c) >= 0 && out.none { it.language == c.language && it.country == c.country }) out.add(c)
+    }
+    return out
 }
 
 private fun readClock(ms: Long): String {

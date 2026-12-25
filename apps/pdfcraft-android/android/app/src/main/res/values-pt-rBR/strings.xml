@@ -327,6 +327,7 @@
     <string name="read_aloud_voice">Voz</string>
     <string name="read_aloud_choose_language">Escolher idioma</string>
     <string name="read_aloud_voice_settings">Configurações de voz</string>
+    <string name="read_aloud_engine">Motor de voz</string>
     <string name="voice_record_comment">Gravar comentário de voz</string>
     <string name="voice_mic_failed">Não foi possível iniciar o microfone. Talvez outro app esteja usando-o.</string>
     <string name="voice_nothing_recorded">Nada foi gravado.</string>
