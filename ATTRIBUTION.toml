@@ -2343,6 +2343,17 @@ usage = "UI font, embedded in the app; demo PDF labels"
 sha256 = "78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3"
 
 [[asset]]
+path = "assets/fonts/NotoSansArabic.ttf"
+title = "Noto Sans Arabic"
+author = "The Noto Project Authors"
+source = "https://github.com/notofonts/arabic (via craft-fonts fonts/noto-sans-arabic/NotoSansArabic.ttf)"
+licence = "OFL-1.1"
+licence_file = "assets/fonts/OFL-NotoSansArabic.txt"
+kind = "font"
+usage = "Persian, Arabic and Urdu text written into PDFs (Edit text, Add text, page_add_text) and drawn in comment text boxes as this face's shaped outlines; bundled in every build, so no craft-fonts checkout is needed for Arabic-script editing"
+sha256 = "63111b5b2e074dd48cc67692e0a2726d86ee94c1c37fe8598257b7b4e87e869e"
+
+[[asset]]
 path = "assets/fonts/JetBrainsMono-Regular.ttf"
 title = "JetBrains Mono Regular"
 author = "The JetBrains Mono Project Authors"

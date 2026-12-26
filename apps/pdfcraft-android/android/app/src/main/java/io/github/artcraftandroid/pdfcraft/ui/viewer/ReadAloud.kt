@@ -4,6 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -75,6 +81,7 @@ import io.github.artcraftandroid.pdfcraft.text
 import io.github.artcraftandroid.pdfcraft.ui.LucideIcons
 import io.github.artcraftandroid.pdfcraft.ui.OpenDocument
 import io.github.artcraftandroid.pdfcraft.ui.PdfSheet
+import io.github.artcraftandroid.pdfcraft.ui.PdfMotion
 import io.github.artcraftandroid.pdfcraft.ui.pdfColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -500,37 +507,52 @@ fun DrawScope.drawReadAloud(doc: OpenDocument, r: ReadAloud) {
  * seconds, and the speed.
  */
 @Composable
-fun BoxScope.ReadAloudBar(vm: io.github.artcraftandroid.pdfcraft.ui.AppViewModel, doc: OpenDocument, r: ReadAloud) {
+fun BoxScope.ReadAloudBar(
+    vm: io.github.artcraftandroid.pdfcraft.ui.AppViewModel,
+    doc: OpenDocument,
+    r: ReadAloud,
+    ctl: ViewerController,
+) {
     val c = pdfColors
     var speeds by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     val openPlayer = stringResource(R.string.read_aloud_open_player)
-    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(c.surface)) {
-        ProgressTrack(r.progress, Modifier.fillMaxWidth().height(6.dp))
-        Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.divider))
-        Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp).height(56.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).background(c.pageCard).clickable(role = Role.Button) { expanded = true }
-                    .semantics { contentDescription = openPlayer },
-                contentAlignment = Alignment.Center,
-            ) { Icon(LucideIcons.ChevronUp, null, tint = c.label, modifier = Modifier.size(24.dp)) }
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                SkipButton(back = true, size = 43.dp) { r.skip(false) }
-                PlayerButton(if (r.playing) LucideIcons.Pause else LucideIcons.Play, stringResource(if (r.playing) R.string.common_pause else if (r.finished) R.string.read_aloud_read_again else R.string.common_play), 43.dp) {
-                    if (r.playing) r.pause() else r.play()
+    // A tap on the page shows or hides the player, as it shows or hides the main bars: one tap to
+    // read without it in the way, another to bring it back. The reading itself is not touched.
+    AnimatedVisibility(
+        ctl.barsVisible,
+        modifier = Modifier.align(Alignment.BottomCenter),
+        enter = slideInVertically(tween(PdfMotion.BARS_MS)) { it } + fadeIn(tween(PdfMotion.BARS_MS)),
+        exit = slideOutVertically(tween(PdfMotion.BARS_MS)) { it } + fadeOut(tween(PdfMotion.BARS_MS)),
+    ) {
+        Column(Modifier.fillMaxWidth().background(c.surface)) {
+            ProgressTrack(r.progress, Modifier.fillMaxWidth().height(6.dp))
+            Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.divider))
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp).height(56.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).background(c.pageCard).clickable(role = Role.Button) { expanded = true }
+                        .semantics { contentDescription = openPlayer },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(LucideIcons.ChevronUp, null, tint = c.label, modifier = Modifier.size(24.dp)) }
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+                    SkipButton(back = true, size = 43.dp) { r.skip(false) }
+                    PlayerButton(if (r.playing) LucideIcons.Pause else LucideIcons.Play, stringResource(if (r.playing) R.string.common_pause else if (r.finished) R.string.read_aloud_read_again else R.string.common_play), 43.dp) {
+                        if (r.playing) r.pause() else r.play()
+                    }
+                    SkipButton(back = false, size = 43.dp) { r.skip(true) }
                 }
-                SkipButton(back = false, size = 43.dp) { r.skip(true) }
+                Box {
+                    Text(speedLabel(r.speed), color = c.label, fontSize = 15.sp, modifier = Modifier.clickable(role = Role.Button) { speeds = true }.padding(vertical = 10.dp, horizontal = 2.dp))
+                    if (speeds) SpeedPicker(r) { speeds = false }
+                }
             }
-            Box {
-                Text(speedLabel(r.speed), color = c.label, fontSize = 15.sp, modifier = Modifier.clickable(role = Role.Button) { speeds = true }.padding(vertical = 10.dp, horizontal = 2.dp))
-                if (speeds) SpeedPicker(r) { speeds = false }
-            }
-        }
-        if (r.problem != null) Text(r.problem.orEmpty(), color = c.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
-        Box(Modifier.fillMaxWidth().windowInsetsBottomHeight(androidx.compose.foundation.layout.WindowInsets.navigationBars).background(c.navBand))
+            if (r.problem != null) Text(r.problem.orEmpty(), color = c.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
+            Box(Modifier.fillMaxWidth().windowInsetsBottomHeight(androidx.compose.foundation.layout.WindowInsets.navigationBars).background(c.navBand))
+
+    }
     }
     if (expanded) ReadAloudFull(vm, doc, r) { expanded = false }
 }

@@ -401,6 +401,26 @@ fn shapes_can_be_filled_and_unfilled() {
 }
 
 #[test]
+fn a_persian_text_box_is_drawn_as_the_arabic_faces_outlines() {
+    let mut doc = fixture();
+    let t = add_annotation(&mut doc, &new(0, Shape::TextBox { rect: [0.0, 0.0, 300.0, 100.0], font_size: 12.0 }), &meta("fa")).unwrap();
+    set_contents(&mut doc, 0, t, "سلام دنیا", &meta("")).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[t];
+    // Not refused as undrawable, and never written as "?"
+    assert_eq!(crate::appearance::undrawable_text(d), None);
+    let n = d.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+    let Object::Stream(s) = &*doc.get(n) else { panic!() };
+    let raw = s.decoded().unwrap();
+    let content = String::from_utf8_lossy(&raw);
+    assert!(!content.contains('?'), "{content}");
+    assert!(!content.contains("Tj"), "drawn as paths, not a standard font: {content}");
+    // Shaped outlines: filled contours, several subpaths
+    assert!(content.matches(" m\n").count() > 3, "{content}");
+    assert!(content.contains("\nf\n"), "{}", &content[content.len().saturating_sub(400)..]);
+}
+
+#[test]
 fn text_box_text_and_colour_changes_are_drawn() {
     let mut doc = fixture();
     let t = add_annotation(&mut doc, &new(0, Shape::TextBox { rect: [0.0, 0.0, 300.0, 100.0], font_size: 12.0 }), &meta("t")).unwrap();

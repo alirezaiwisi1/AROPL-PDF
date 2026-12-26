@@ -738,10 +738,6 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     }
 
     fun startReadAloud(doc: OpenDocument, fromSelection: Boolean = false) {
-        if (doc.info.encrypted) {
-            tell(text(R.string.msg_read_aloud_encrypted))
-            return
-        }
         readAloud?.stop()
         val eng = engine ?: return
         val key = docKey(doc)

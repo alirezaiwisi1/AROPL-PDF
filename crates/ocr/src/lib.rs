@@ -220,12 +220,17 @@ fn num(v: f64) -> String {
 /// Page content that writes `words` as invisible text in `/PCHelv` (standard Helvetica,
 /// WinAnsiEncoding), each word stretched to its box so selection and search highlight the
 /// right place. Marked content `/OCR` so it can be told apart from the page's own text.
+/// A word WinAnsiEncoding can't hold (Persian, Arabic, …) is left out rather than written as
+/// `?`, which would put `?????` in the page's text for good.
 pub fn text_layer(words: &[PlacedWord]) -> Vec<u8> {
     // `3 Tr` and the font are graphics state, which `ET` doesn't reset: without `q … Q` they
     // would stay set for every later content stream on the page, so text added after OCR (a
     // header or footer) drew invisibly (#3029).
     let mut out = b"/OCR BMC\nq\nBT\n3 Tr\n/PCHelv 1 Tf\n".to_vec();
     for w in words {
+        if pdfcraft_fonts::first_undrawable(&w.text).is_some() {
+            continue;
+        }
         let width = helvetica_width(&w.text, 1.0);
         let height = w.up[0].hypot(w.up[1]);
         if width <= 0.0 || height <= 0.0 {
@@ -268,6 +273,15 @@ mod tests {
     #[test]
     fn the_model_alphabet_fits_the_text_layer_font() {
         assert_eq!(pdfcraft_fonts::first_undrawable(ALPHABET), None);
+    }
+
+    #[test]
+    fn text_layer_never_writes_a_question_mark_for_text_win_ansi_lacks() {
+        let arabic = PlacedWord { text: "سلام".into(), origin: [10.0, 20.0], across: [30.0, 0.0], up: [0.0, 9.3] };
+        let latin = PlacedWord { text: "Hi".into(), origin: [10.0, 20.0], across: [30.0, 0.0], up: [0.0, 9.3] };
+        let s = String::from_utf8(text_layer(&[arabic, latin])).unwrap();
+        assert!(!s.contains('?'), "{s}");
+        assert!(s.contains("(Hi) Tj"), "{s}");
     }
 
     #[test]

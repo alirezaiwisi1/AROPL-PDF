@@ -13,13 +13,37 @@
 //! the outlines of the bundled Inter instead ([`pdfcraft_fonts::needs_inter`], [`text_measure`]).
 
 use pdfcraft_cos::{Dict, Object, PdfString, Stream};
-use pdfcraft_fonts::{first_undrawable, first_undrawable_inter, helvetica_width, inter_path, inter_width, literal, needs_inter, win_ansi};
+use pdfcraft_fonts::{
+    document_arabic_font, first_undrawable, first_undrawable_inter, helvetica_width, inter_path, inter_width, literal, needs_inter, source_shaping, win_ansi,
+};
 pub use pdfcraft_fonts::{helvetica_width as text_width, wrap, wrap_with};
+
+/// Whether `text` has Arabic-script letters (Persian, Arabic, Urdu) that a text box draws in the
+/// bundled Arabic face's outlines instead of the standard fonts' `?`.
+fn arabic_script(text: &str) -> bool {
+    text.chars().any(|c| matches!(u32::from(c), 0x0600..=0x06ff | 0x0750..=0x077f | 0x08a0..=0x08ff | 0xfb50..=0xfdff | 0xfe70..=0xfeff))
+}
+
+/// The shaped run of one line in the Arabic face, when `text` is drawn that way.
+fn arabic_run(text: &str) -> Option<pdfcraft_fonts::source_shaping::ShapedRun> {
+    if !arabic_script(text) {
+        return None;
+    }
+    source_shaping::shape(document_arabic_font()?.bytes, text).ok()
+}
 
 /// How [`build`] measures the lines of a text box holding `text`: in Inter when it draws the box in
 /// Inter (text the standard fonts can't hold), else as Helvetica ([`text_width`]).
 pub fn text_measure(text: &str) -> fn(&str, f64) -> f64 {
+    if arabic_script(text) && document_arabic_font().is_some() {
+        return arabic_width;
+    }
     if needs_inter(text) { inter_width } else { helvetica_width }
+}
+
+/// [`text_measure`]'s Arabic arm: the Arabic face's advance for one line, at `size`.
+fn arabic_width(line: &str, size: f64) -> f64 {
+    arabic_run(line).map_or_else(|| helvetica_width(line, size), |run| run.advance * size)
 }
 
 use crate::{NOTE_SIZE, Rgb, n};
@@ -321,7 +345,14 @@ fn text_turn(d: &Dict) -> i64 {
 pub fn undrawable_text(d: &Dict) -> Option<(&'static str, char)> {
     let text = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
     let (what, text) = match d.name(b"Subtype")? {
-        b"FreeText" => return text(b"Contents").and_then(|t| first_undrawable_inter(&t)).map(|c| ("the comment's text", c)),
+        b"FreeText" => {
+            let text = text(b"Contents")?;
+            // Arabic-script text is drawn as the Arabic face's outlines, not as `?`.
+            if arabic_run(&text).is_some() {
+                return None;
+            }
+            return first_undrawable_inter(&text).map(|c| ("the comment's text", c));
+        }
         b"Line" if !d.contains(b"PCMeasureValue") => ("the line's caption", line_caption(d)?),
         b"Line" | b"PolyLine" | b"Polygon" => ("the measurement label", text(b"PCMeasureValue")?),
         b"Stamp" if matches!(d.get(b"PCStamp"), Some(Object::Bool(true))) => ("the stamp's \"By\" line", text(b"PCByLine")?),
@@ -978,11 +1009,14 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     let pad = 2.0 + bw;
     let width = (rect[2] - rect[0] - 2.0 * pad).max(1.0);
     let q = d.int(b"Q").unwrap_or(0);
-    // Text the standard fonts can't hold is drawn as Inter's outlines, in the text colour.
-    let inter = needs_inter(&text);
+    // Text the standard fonts can't hold is drawn as Inter's outlines, in the text colour; Arabic
+    // and Persian text as the bundled Arabic face's shaped outlines.
+    let arabic = arabic_script(&text).then(|| document_arabic_font()).flatten();
+    let inter = arabic.is_none() && needs_inter(&text);
     let measure = text_measure(&text);
+    let rtl = arabic.is_some();
     c.push_str(&format!("{} {} {} {} re W n\n", n(rect[0]), n(rect[1]), n(rect[2] - rect[0]), n(rect[3] - rect[1])));
-    if inter {
+    if inter || arabic.is_some() {
         c.push_str(&rg(text_color));
     } else {
         c.push_str(&format!("BT\n/Helv {} Tf\n{}", n(size), rg(text_color)));
@@ -994,12 +1028,18 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
             break;
         }
         let lw = measure(&line, size);
-        let x = match q {
-            1 => rect[0] + pad + (width - lw) / 2.0,
-            2 => rect[2] - pad - lw,
+        let x = match (q, rtl) {
+            (2, _) | (0, true) => rect[2] - pad - lw,
+            (1, _) => rect[0] + pad + (width - lw) / 2.0,
             _ => rect[0] + pad,
         };
-        if inter {
+        if let Some(face) = arabic {
+            // A line of spaces has no outline, and `f` needs a path.
+            if let Some(path) = arabic_path(face.bytes, &line, size, x, y) {
+                out.extend(path.bytes());
+                out.extend_from_slice(b"f\n");
+            }
+        } else if inter {
             // A line of spaces has no outline, and `f` needs a path.
             let path = inter_path(&line, size, x, y);
             if !path.is_empty() {
@@ -1013,7 +1053,7 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         }
         y -= size * 1.2;
     }
-    if inter {
+    if inter || arabic.is_some() {
         // No font: the text is paths.
         let mut stream = form(full, &out, res);
         if let Some(m) = matrix {
@@ -1028,6 +1068,24 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         stream.dict.set(b"Matrix".to_vec(), Object::Array(m.iter().copied().map(Object::Real).collect()));
     }
     Some(stream)
+}
+
+/// A line of Arabic-script text as filled path operators: each shaped glyph's outlines at `size`,
+/// from baseline (`x`, `y`). `None` when a glyph's outline can't be read.
+fn arabic_path(bytes: &[u8], line: &str, size: f64, x: f64, y: f64) -> Option<String> {
+    let run = source_shaping::shape(bytes, line).ok()?;
+    let mut out = String::new();
+    for glyph in &run.glyphs {
+        let outline = source_shaping::outline(bytes, glyph.id).ok()?;
+        let (gx, gy) = (x + glyph.position[0] * size, y + glyph.position[1] * size);
+        for contour in &outline.contours {
+            for (i, [px, py]) in contour.iter().enumerate() {
+                out.push_str(&format!("{} {} {}\n", n(gx + px * size), n(gy + py * size), if i == 0 { "m" } else { "l" }));
+            }
+            out.push_str("h\n");
+        }
+    }
+    Some(out)
 }
 
 fn draw_icon(context: &AppearanceContext<'_>, name: &str, fallback: Rgb, mut drawing: AppearanceDrawing) -> Option<Stream> {
