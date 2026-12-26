@@ -53,33 +53,45 @@ object PersianText {
             if (!api.init(dir.absolutePath, language)) return emptyList()
             api.pageSegMode = TessBaseAPI.PageSegMode.PSM_AUTO
             api.setImage(bitmap)
-            val words = mutableListOf<RecognisedWord>()
-            // The read words, each with its box, walking the page's lines in reading order.
-            val iterator = api.resultIterator
-            val level = TessBaseAPI.PageIteratorLevel.RIL_WORD
-            var more = true
-            while (more) {
-                val text = iterator.getUTF8Text(level)?.trim().orEmpty()
-                val box = iterator.boundingRect(level)
-                if (text.isNotEmpty() && box != null && box.width() > 0 && box.height() > 0) {
-                    // Pixels → points on the page as the viewer shows it.
-                    words += RecognisedWord(
-                        text = text.replace('\n', ' '),
-                        rect = floatArrayOf(
-                            box.left / scale, box.top / scale,
-                            box.right / scale, box.bottom / scale,
-                        ),
-                    )
-                }
-                more = iterator.next(level)
-            }
-            return words
+            // hOCR carries every word with its box (`<span class='ocrx_word'
+            // title='bbox l t r b'>`), which is all the text layer needs; the 4.9 API has no word
+            // bounding boxes of its own.
+            val hocr = api.getHOCRText(0) ?: return emptyList()
+            return wordsOf(hocr, scale)
         } catch (e: Throwable) {
             return emptyList()
         } finally {
             runCatching { api.stop() }
             runCatching { api.recycle() }
         }
+    }
+
+    /**
+     * The words in Tesseract's hOCR output, with boxes in points (`scale` pixels per point).
+     * Words are read in the order the page's lines give them.
+     */
+    private fun wordsOf(hocr: String, scale: Float): List<RecognisedWord> {
+        val out = mutableListOf<RecognisedWord>()
+        val box = Regex("""title\s*=\s*["']bbox\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)""")
+        // One `ocrx_word` span per word; its text follows, HTML-escaped.
+        val span = Regex("""<span[^>]*class\s*=\s*["'][^"']*ocrx_word[^"']*["'][^>]*>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
+        for (m in span.findAll(hocr)) {
+            val tag = m.value.substringBefore('>')
+            val b = box.find(tag)?.groupValues?.drop(1)?.mapNotNull { it.toIntOrNull() } ?: continue
+            if (b.size != 4) continue
+            val (l, t, r, bo) = b
+            if (r <= l || bo <= t) continue
+            val text = m.groupValues[1]
+                .replace(Regex("<[^>]*>"), " ")
+                .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&#39;", "'")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (text.isEmpty()) continue
+            // Pixels → points on the page as the viewer shows it.
+            out += RecognisedWord(text, floatArrayOf(l / scale, t / scale, r / scale, bo / scale))
+        }
+        return out
     }
 
     /** A word as the recogniser read it, and its box in points from the page's top-left corner. */
