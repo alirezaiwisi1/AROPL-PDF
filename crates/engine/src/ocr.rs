@@ -29,6 +29,10 @@ pub struct OcrSettings {
     /// that is read, so a scan with a few comments on it is still a scan. `false`: everything
     /// the page shows.
     pub native_text_only: bool,
+    /// Read a page again even when it already carries an OCR layer this app added, replacing that
+    /// layer. On by default: a layer read with the wrong script (the Latin models on a Persian
+    /// scan) would otherwise keep the page from ever being read again.
+    pub reread_layers: bool,
 }
 
 /// A recognised word whose box is at least this much covered by the page's own text is that
@@ -56,7 +60,7 @@ fn covered(word: [f32; 4], text: &[[f32; 4]]) -> f32 {
 
 impl Default for OcrSettings {
     fn default() -> Self {
-        OcrSettings { dpi: 300.0, language: "en".into(), skip_text_pages: true, native_text_only: false }
+        OcrSettings { dpi: 300.0, language: "en".into(), skip_text_pages: true, native_text_only: false, reread_layers: true }
     }
 }
 
@@ -89,6 +93,13 @@ pub fn engine() -> Result<Arc<Ocr>, String> {
     Ok(o)
 }
 
+/// The Arabic-script recogniser (Persian, Arabic, Urdu), when its model sits beside the Latin
+/// ones. It reads the lines those can't; `None` leaves recognition as it was.
+pub fn arabic_engine() -> Option<Arc<pdfcraft_ocr::arabic::Recognizer>> {
+    let dir = Models::find()?.detection.parent().map(std::path::Path::to_path_buf)?;
+    pdfcraft_ocr::arabic::available(&dir).then(|| pdfcraft_ocr::arabic::engine(&dir).ok()).flatten()
+}
+
 /// Whether the recognition models are installed.
 pub fn available() -> bool {
     Models::find().is_some()
@@ -102,6 +113,10 @@ pub struct OcrJob {
     /// Per page: the render scale (pixels per point) that shows its images at their own
     /// resolution, if it has any.
     native: Vec<Option<f32>>,
+    /// Reads the lines the Latin models can't (Persian, Arabic) when it is installed.
+    arabic: Option<Arc<pdfcraft_ocr::arabic::Recognizer>>,
+    /// Per page: whether it already carries an OCR layer this app added, which a re-run replaces.
+    ocr_layers: Vec<bool>,
     pub pages: Vec<usize>,
     pub settings: OcrSettings,
 }
@@ -120,14 +135,22 @@ impl OcrJob {
                 break;
             }
             let Some(info) = self.infos.get(page) else { continue };
+            // A page our own earlier run gave an OCR layer is read again: that layer may hold
+            // another script's rubbish (the Latin models on a Persian scan), and skipping the page
+            // would keep it there for good. The layer is replaced by the caller (RemoveOcrText).
+            let has_ours = self.settings.reread_layers && self.ocr_layers.get(page).copied().unwrap_or(false);
             let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why.into()) };
-            // The boxes of the page's own text (an earlier OCR layer's included), in view space.
-            let existing: Vec<[f32; 4]> = r
-                .render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() })
-                .text
-                .map(|t| t.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| g.rect).collect())
-                .unwrap_or_default();
-            if self.settings.skip_text_pages && !existing.is_empty() {
+            // The boxes of the page's own text, in view space. Our own layer's glyphs don't count:
+            // it is the text being replaced.
+            let existing: Vec<[f32; 4]> = if has_ours {
+                Vec::new()
+            } else {
+                r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() })
+                    .text
+                    .map(|t| t.glyphs.iter().filter(|g| !g.text.trim().is_empty()).map(|g| g.rect).collect())
+                    .unwrap_or_default()
+            };
+            if self.settings.skip_text_pages && !has_ours && !existing.is_empty() {
                 out.push(skip("the page already contains text"));
                 continue;
             }
@@ -136,7 +159,7 @@ impl OcrJob {
                 out.push(skip(&e));
                 continue;
             }
-            let lines = match ocr.recognize(&shot.rgba, shot.width, shot.height) {
+            let lines = match ocr.recognize_with(&shot.rgba, shot.width, shot.height, self.arabic.as_deref()) {
                 Ok(l) => l,
                 Err(e) => {
                     out.push(skip(&e.to_string()));
@@ -193,18 +216,39 @@ impl Session {
                     .reduce(f32::max)
             })
             .collect();
-        Some(OcrJob { bytes: doc.bytes.clone(), password: doc.password.clone(), infos: doc.info.pages.clone(), native, pages, settings })
+        Some(OcrJob {
+            bytes: doc.bytes.clone(),
+            password: doc.password.clone(),
+            infos: doc.info.pages.clone(),
+            native,
+            arabic: arabic_engine(),
+            ocr_layers: (0..all).map(|p| self.has_ocr_layer(id, p)).collect(),
+            pages,
+            settings,
+        })
     }
 
     /// Add the words found by [`OcrJob::run`] as one undoable step. Returns the number of words.
+    /// A page that has an OCR layer of ours loses it in the same step first, so reading a page
+    /// again replaces its text instead of piling a second layer on the first.
     pub fn apply_ocr(&mut self, id: DocId, found: &[OcrPage]) -> Result<usize, EditError> {
-        let edits: Vec<Edit> =
-            found.iter().filter(|p| !p.words.is_empty()).map(|p| Edit::AddOcrText { page: p.page, words: p.words.clone() }).collect();
+        let mut edits: Vec<Edit> = Vec::new();
+        for p in found.iter().filter(|p| !p.words.is_empty()) {
+            if self.has_ocr_layer(id, p.page) {
+                edits.push(Edit::RemoveOcrText { page: p.page });
+            }
+            edits.push(Edit::AddOcrText { page: p.page, words: p.words.clone() });
+        }
         let words = found.iter().map(|p| p.words.len()).sum();
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Recognize text".into(), edits })?;
         }
         Ok(words)
+    }
+
+    /// Whether `page` of document `id` carries an OCR text layer this app added (tagged `OCR`).
+    pub fn has_ocr_layer(&self, id: DocId, page: usize) -> bool {
+        self.get(id).and_then(|doc| doc.editor.as_ref()).is_some_and(|e| pdfcraft_edit::has_ocr_layer(&e.cos, page))
     }
 
     /// Recognise text on `pages` and add it, in one call (the CLI and agents use this).

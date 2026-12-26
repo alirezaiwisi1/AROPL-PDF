@@ -62,6 +62,10 @@ class Engine private constructor(val session: MobileSession) {
             context.assets.open("models/$name").use { input -> tmp.outputStream().use { input.copyTo(it) } }
             tmp.renameTo(target)
         }
+        // Tesseract's models sit in a folder of its own (it wants <dir>/<lang>.traineddata). The
+        // PaddleOCR Arabic recogniser needs no unpacking of its own: it is an .onnx beside the
+        // Latin pair above, where the engine looks for it by name.
+        runCatching { PersianText.prepare(context) }
         android.system.Os.setenv("PDFCRAFT_MODELS", dir.absolutePath, true)
         return true
     }

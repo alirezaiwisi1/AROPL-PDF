@@ -1252,8 +1252,9 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             }
             busy = text(R.string.msg_busy_recognizing)
             try {
-                // The bundled models read Latin script; a Persian scan reads as nothing there, so
-                // pages they found no words on are read again with Tesseract's Persian model.
+                // The engine reads Latin lines with the ocrs models and Arabic-script lines with
+                // the PaddleOCR Arabic model, so a Persian scan comes back as Persian text here.
+                // Tesseract (fas) stays as a fallback for pages that still came back empty.
                 var n = 0
                 if (latin) {
                     val r = eng.tool("ocr_recognize", mapOf("doc" to doc.id))

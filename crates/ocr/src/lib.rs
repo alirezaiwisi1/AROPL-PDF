@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 
 pub use pdfcraft_fonts::helvetica_width;
 
+/// Arabic-script recognition (Persian, Arabic, Urdu) with PaddleOCR's model, for lines the Latin
+/// models can't read.
+pub mod arabic;
+
 /// The model files, as named in ATTRIBUTION.toml.
 pub const DETECTION_MODEL: &str = "text-detection.onnx";
 pub const RECOGNITION_MODEL: &str = "text-recognition.onnx";
@@ -133,7 +137,24 @@ impl Ocr {
     }
 
     /// Recognise the text in an RGBA (or RGB, or grey) image, `width` × `height` pixels.
+    ///
+    /// The Latin models read every line first. A line that comes out as Latin rubbish is read
+    /// again by the Arabic model ([`arabic`]) when it is installed: on a Persian page the Latin
+    /// models produce `to a `, `u u`, which is not a word any script would write, while the
+    /// Arabic model returns the line's real text. The result with the higher confidence is kept.
     pub fn recognize(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Line>, OcrError> {
+        self.recognize_with(pixels, width, height, None)
+    }
+
+    /// [`Ocr::recognize`] with the Arabic model (when `arabic` is given and installed) reading
+    /// the lines the Latin models can't.
+    pub fn recognize_with(
+        &self,
+        pixels: &[u8],
+        width: u32,
+        height: u32,
+        arabic: Option<&crate::arabic::Recognizer>,
+    ) -> Result<Vec<Line>, OcrError> {
         if width == 0 || height == 0 || pixels.is_empty() {
             return Err(OcrError::EmptyImage);
         }
@@ -150,7 +171,7 @@ impl Ocr {
         let lines = self.engine.find_text_lines(&input, &found);
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
         use ocrs::TextItem;
-        Ok(read
+        let latin: Vec<Line> = read
             .into_iter()
             .flatten()
             .map(|line| Line {
@@ -164,8 +185,75 @@ impl Ocr {
                     .collect(),
             })
             .filter(|l| !l.words.is_empty())
-            .collect())
+            .collect();
+        let Some(arabic) = arabic else { return Ok(latin) };
+        Ok(reread_arabic(latin, &rgb, width, height, arabic))
     }
+}
+
+/// Whether a Latin model's reading of a line looks like the rubbish it produces on Arabic script:
+/// short or wordless, with no vowel and no lowercase run of three letters, so `to a ` and `u u`
+/// qualify while `Annual report` and `2019` do not.
+pub fn looks_unread(text: &str) -> bool {
+    let letters: Vec<char> = text.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+    if letters.is_empty() {
+        return false;
+    }
+    let vowels = letters.iter().filter(|c| matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y')).count();
+    let longest = text
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .map(|w| w.chars().filter(|c| c.is_ascii_lowercase()).count())
+        .max()
+        .unwrap_or(0);
+    letters.len() <= 6 || vowels == 0 || longest < 3
+}
+
+/// Re-read the lines the Latin models couldn't with the Arabic model, and keep whichever reading
+/// is the line's real text: the Arabic one when it is sure, or the Latin one when it is.
+fn reread_arabic(latin: Vec<Line>, rgb: &[u8], width: u32, height: u32, arabic: &crate::arabic::Recognizer) -> Vec<Line> {
+    let mut out = Vec::with_capacity(latin.len());
+    for mut line in latin {
+        let text: String = line.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+        if !looks_unread(&text) {
+            out.push(line);
+            continue;
+        }
+        // The line's box: every word of it, in pixels, with a little room for the marks that
+        // reach above and below.
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for w in &line.words {
+            x0 = x0.min(w.rect[0]);
+            y0 = y0.min(w.rect[1]);
+            x1 = x1.max(w.rect[2]);
+            y1 = y1.max(w.rect[3]);
+        }
+        let pad = ((y1 - y0) * 0.15).max(1.0);
+        let (l, t) = ((x0 - pad).max(0.0) as u32, (y0 - pad).max(0.0) as u32);
+        let (r, b) = ((x1 + pad).min(width as f32) as u32, (y1 + pad).min(height as f32) as u32);
+        if r <= l || b <= t {
+            out.push(line);
+            continue;
+        }
+        let (cw, ch) = (r - l, b - t);
+        let mut crop = Vec::with_capacity((cw * ch * 3) as usize);
+        for y in t..b {
+            for x in l..r {
+                let i = ((y * width + x) * 3) as usize;
+                crop.extend_from_slice(&rgb[i..i + 3]);
+            }
+        }
+        let Ok(read) = arabic.read_line(&crop, cw, ch) else {
+            out.push(line);
+            continue;
+        };
+        // Keep the Arabic reading when it is Arabic script, or when the Latin one was useless.
+        let better = crate::arabic::is_arabic_text(&read.text) || read.confidence > 0.5;
+        if better && !read.text.trim().is_empty() {
+            line.words = vec![Word { text: read.text, rect: [l as f32, t as f32, r as f32, b as f32] }];
+        }
+        out.push(line);
+    }
+    out
 }
 
 /// A word placed on a page, in PDF user space: the bottom-left corner of its box, and the

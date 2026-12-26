@@ -234,8 +234,16 @@ class ReadAloud(
                 return@launch
             }
             ready = true
-            // the language chosen before (Voice), else the phone's
-            tts.language = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
+            // The language chosen before (Voice), else the one the page is written in, else the
+            // phone's: a Persian scan read aloud in the phone's English voice is gibberish.
+            val chosen = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) }
+            val pageText = withContext(Dispatchers.Default) {
+                runCatching { engine.session.pagePlainText(doc.id, page.toUInt()) }.getOrDefault("")
+            }
+            // A page in Arabic script reads in a Persian voice when the engine has one; that is
+            // the page's text speaking, not a choice, so nothing is remembered for other documents.
+            val scripted = readAloudLanguage(chosen, pageText) { tts.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
+            tts.language = scripted ?: chosen ?: Locale.getDefault()
             language = tts.language ?: Locale.getDefault()
             tts.setSpeechRate(speed)
             enginesStamp++
@@ -748,6 +756,42 @@ internal fun offeredLanguages(listed: List<Locale>, candidates: List<Locale>, pr
         if (probe(c) >= 0 && out.none { it.language == c.language && it.country == c.country }) out.add(c)
     }
     return out
+}
+
+/**
+ * The language a page's text should be read in: the reader's chosen language when they picked
+ * one, else the script's own when the text is mostly Arabic script (Persian, `fa-IR` first, then
+ * plain Persian, then Arabic), else null (the phone's default).
+ *
+ * [probe] answers whether the engine can read a locale (TextToSpeech's `LANG_AVAILABLE` or
+ * better). A Persian scan read in an English voice is gibberish, so the script wins over the
+ * phone's language, but never over a language the reader chose.
+ */
+internal fun readAloudLanguage(chosen: Locale?, pageText: String, probe: (Locale) -> Boolean): Locale? {
+    if (chosen != null) return chosen
+    if (!isMostlyArabic(pageText)) return null
+    return listOf(Locale.forLanguageTag("fa-IR"), Locale.forLanguageTag("fa"), Locale.forLanguageTag("ar"))
+        .firstOrNull(probe)
+}
+
+/**
+ * Whether [text] is mostly Arabic script: of its letters, more are Arabic than anything else.
+ * Digits and punctuation say nothing about the script, so a Persian page with a year on it still
+ * counts as Persian.
+ */
+internal fun isMostlyArabic(text: String): Boolean {
+    var arabic = 0
+    var other = 0
+    for (c in text) {
+        if (!c.isLetter()) continue
+        val cp = c.code
+        if (cp in 0x0600..0x06FF || cp in 0x0750..0x077F || cp in 0x08A0..0x08FF || cp in 0xFB50..0xFDFF || cp in 0xFE70..0xFEFF) {
+            arabic++
+        } else {
+            other++
+        }
+    }
+    return arabic > 0 && arabic >= other
 }
 
 private fun readClock(ms: Long): String {

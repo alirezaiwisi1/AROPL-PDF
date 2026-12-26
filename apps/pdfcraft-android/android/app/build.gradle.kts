@@ -226,9 +226,10 @@ abstract class OcrModels : DefaultTask() {
         val files = src.listFiles { f -> f.isFile }.orEmpty()
         if (files.none { it.extension == "rten" }) return
         out.mkdirs()
-        for (f in files) f.copyTo(File(out, f.name), overwrite = true)
-        // Tesseract's own models (Persian, …) read what the Latin ones can't; they live in a
-        // folder of their own because Tesseract wants <dir>/<lang>.traineddata.
+        // The Latin pair (`*.rten`), the PaddleOCR Arabic recogniser (`*.onnx`) and the Tesseract
+        // models all live beside each other: the engine finds the Arabic one by name, and Tesseract
+        // wants <dir>/<lang>.traineddata, which the tessdata folder below provides.
+        for (f in files.filter { it.extension in setOf("rten", "onnx") }) f.copyTo(File(out, f.name), overwrite = true)
         val tess = File(outputDir.get().asFile, "tessdata")
         tess.deleteRecursively()
         val trained = files.filter { it.extension == "traineddata" }

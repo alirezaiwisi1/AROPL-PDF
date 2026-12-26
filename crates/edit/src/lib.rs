@@ -81,7 +81,7 @@ pub(crate) use place::undrawable;
 #[cfg(test)]
 use place::{ISOLATION_MAX_DEPTH, OLD_WRAP_CLOSE, WRAP_CLOSE, WRAP_OPEN, is_wrap_close, page_fonts, stream_bytes, stream_tag, tagged, wrapper_role};
 use place::{check, check_on_top, contents, page_list, place_tagged};
-pub use place::{add_shaped_font, stamp, undrawable_message};
+pub use place::{add_shaped_font, has_ocr_layer, remove_ocr_layer, stamp, undrawable_message};
 
 #[cfg(test)]
 mod marked_isolation_tests;

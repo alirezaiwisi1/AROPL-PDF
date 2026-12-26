@@ -422,6 +422,52 @@ pub fn add_shaped_font(doc: &mut Document, page: usize, name: &str, font: ObjRef
     Ok(chosen)
 }
 
+/// Whether `page` has an OCR text layer [`stamp`] added (a content stream tagged `OCR`).
+pub fn has_ocr_layer(doc: &Document, page: usize) -> bool {
+    let all = page_list(doc);
+    let Some(p) = all.get(page) else { return false };
+    let d = doc.get(p.obj);
+    let Some(d) = d.as_dict() else { return false };
+    match d.get(b"Contents") {
+        Some(Object::Ref(r)) => match doc.get(*r).as_ref() {
+            Object::Array(a) => a.iter().any(|o| stream_tag(doc, o).as_deref() == Some("OCR")),
+            _ => stream_tag(doc, &Object::Ref(*r)).as_deref() == Some("OCR"),
+        },
+        Some(Object::Array(a)) => a.iter().any(|o| stream_tag(doc, o).as_deref() == Some("OCR")),
+        _ => false,
+    }
+}
+
+/// Remove the OCR text layers [`stamp`] added to `page`, and the `/PCAr` font they drew with;
+/// returns how many streams went. A page's own content and other writers' text stay. Used when
+/// recognizing a page again: a layer read with the wrong script (Latin models on a Persian scan)
+/// would otherwise keep the page from ever being read again.
+pub fn remove_ocr_layer(doc: &mut Document, page: usize) -> Result<usize, EditError> {
+    let all = page_list(doc);
+    check(&[page], all.len())?;
+    let p = &all[page];
+    let list = contents(doc, p)?;
+    let before = list.len();
+    let kept: Vec<Object> = list.into_iter().filter(|o| stream_tag(doc, o).as_deref() != Some("OCR")).collect();
+    let removed = before - kept.len();
+    if removed > 0 {
+        doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), Object::Array(kept)))?;
+    }
+    // The layer's own font: named `PCAr…` and used nowhere else on the page now.
+    let mut resources = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    if let Some(mut fonts) = resources.get(b"Font").and_then(|f| doc.resolve(f).as_dict().cloned()) {
+        let layer_fonts: Vec<Vec<u8>> = fonts.iter().map(|(n, _)| n.clone()).filter(|n| n.starts_with(b"PCAr")).collect();
+        if !layer_fonts.is_empty() {
+            for name in layer_fonts {
+                fonts.remove(&name);
+            }
+            resources.set(b"Font".to_vec(), Object::Dict(fonts));
+            doc.update_dict(p.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(resources.clone())))?;
+        }
+    }
+    Ok(removed)
+}
+
 pub fn stamp(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
     let all = page_list(doc);
     check(&[page], all.len())?;

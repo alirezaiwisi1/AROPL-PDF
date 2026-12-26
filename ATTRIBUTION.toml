@@ -2343,6 +2343,17 @@ usage = "UI font, embedded in the app; demo PDF labels"
 sha256 = "78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3"
 
 [[asset]]
+path = "assets/models/arabic_ppocrv5_rec.onnx"
+title = "PaddleOCR Arabic PP-OCRv5 mobile recogniser"
+author = "PaddlePaddle Authors (PaddleOCR)"
+source = "https://huggingface.co/PaddlePaddle/arabic_PP-OCRv5_mobile_rec_onnx (inference.onnx; the model's alphabet from its inference.yml, in crates/ocr/src/arabic_alphabet.txt)"
+licence = "Apache-2.0"
+licence_file = "assets/models/arabic_ppocrv5_rec.LICENCE.txt"
+kind = "model"
+usage = "Recognises Persian, Arabic and Urdu text (Arabic script) on scanned pages, run in the engine (rten) on the line boxes the existing detection model finds; the bundled ocrs models read Latin script only. Language routing and CTC post-processing follow MinerU's PaddleOCR integration (Apache-2.0, see the bundled section below)"
+sha256 = "799113ebf267fbe742deb99eb36e8d42c9ddc5291ceacf92add41b4d52a59110"
+
+[[asset]]
 path = "assets/models/fas.traineddata"
 title = "Tesseract Persian traineddata (tessdata_fast)"
 author = "The Tesseract OCR Project Authors"
@@ -3617,3 +3628,19 @@ licence_file = "LICENSE-MIT"
 kind = "document"
 usage = "Font fallback tests (crates/render/src/system_font.rs)"
 sha256 = "53dec767dad94e62b0724921eb47c9ef0de7502b07329d2bd728d514e75f7fff"
+
+# MinerU's PaddleOCR integration (github.com/opendatalab/MinerU), Apache-2.0. Two behaviours are
+# followed, not its Python code: the language routing that sends fa/ar/ur/ps/ku/ug to the Arabic
+# recognition model (mineru/model/ocr/language.py), and the CTC post-processing that reverses the
+# output to logical reading order while keeping Latin and digit runs upright
+# (mineru/model/_internal/pytorchocr/postprocess/rec_postprocess.py, pred_reverse). The
+# implementation here is PdfCraft's own Rust (crates/ocr/src/arabic.rs); no MinerU file is
+# copied. MinerU's terms: Apache-2.0, with attribution for its online services and a separate
+# licence for organisations above 100 million monthly active users (LICENSE.md in its repository),
+# which apply to MinerU itself and not to this Rust reimplementation of the two behaviours.
+[[reference]]
+title = "MinerU PaddleOCR integration (language routing and Arabic CTC post-processing)"
+author = "OpenDataLab, Shanghai AI Laboratory"
+source = "https://github.com/opendatalab/MinerU"
+licence = "Apache-2.0 (plus MinerU's additional terms for its online services and for organisations above 100 million monthly active users)"
+usage = "Reference only: guides crates/ocr/src/arabic.rs; no MinerU code or data is bundled"

@@ -2996,10 +2996,12 @@ dependencies = [
 name = "pdfcraft-ocr"
 version = "0.18.1"
 dependencies = [
+ "image",
  "ocrs",
  "pdfcraft-cos",
  "pdfcraft-fonts",
  "rten",
+ "rten-tensor",
  "tempfile",
  "thiserror",
 ]

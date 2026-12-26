@@ -13,9 +13,12 @@ workspace = true
 [dependencies]
 pdfcraft-fonts = { workspace = true }
 pdfcraft-cos = { workspace = true }
+# The recogniser's tensors (rten's Value holds its own Tensor type, not re-exported at the root)
+rten-tensor = "0.26.0"
 ocrs = { version = "0.13.1", default-features = false, features = ["rten"] }
 rten = { version = "0.26.0", default-features = false, features = ["onnx_format", "rten_format"] }
 thiserror.workspace = true
 
 [dev-dependencies]
 tempfile = "3.27"
+image = { version = "0.25", default-features = false, features = ["png"] }

@@ -136,6 +136,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::MarkDecorative { .. }
         | Edit::MarkTagArtifact { .. }
         | Edit::AddOcrText { .. }
+        | Edit::RemoveOcrText { .. }
         | Edit::SetDocumentScript { .. }
         | Edit::SetFieldScript { .. }
         | Edit::RemoveStandardId { .. }
@@ -703,6 +704,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             };
             let content = pdfcraft_ocr::text_layer(words, layer.as_ref().map(|l| (name.as_str(), l)));
             pdfcraft_edit::stamp(doc, page, "OCR", content)?;
+        }
+        Edit::RemoveOcrText { page } => {
+            pdfcraft_edit::remove_ocr_layer(doc, *page)?;
         }
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,
         Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,

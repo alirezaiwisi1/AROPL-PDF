@@ -209,6 +209,35 @@ fn persian_ocr_words_are_searchable_text_in_the_page() {
     assert!(!text.contains('?'), "{text:?}");
 }
 
+/// Re-running Recognize text on a page takes the old OCR layer off and puts the new reading in
+/// its place: one layer, not two, so a page read with the wrong script can be read again.
+#[test]
+fn reading_a_scan_again_replaces_its_old_ocr_layer() {
+    let word = |text: &str, y: f64| PlacedWord { text: text.into(), origin: [40.0, y], across: [60.0, 0.0], up: [0.0, 20.0] };
+    let (mut s, id) = scanned_with(vec![word("to a", 40.0)]);
+    let text_of = |s: &Session| -> String {
+        let doc = s.get(id).unwrap();
+        let out = PageRenderer::new(doc.bytes.clone(), Default::default()).render(RenderRequest {
+            page: 0,
+            kind: pdfcraft_render::RequestKind::Text,
+            scale: 1.0,
+            ..Default::default()
+        });
+        out.text.map(|t| t.plain_text()).unwrap_or_default()
+    };
+    // The first run's words: Latin rubbish, as the Latin models read a Persian scan.
+    assert!(s.has_ocr_layer(id, 0), "one OCR layer after the first run");
+    let first = text_of(&s);
+    assert!(first.contains("to a"), "the first layer holds the bad reading: {first:?}");
+    // Reading it again, as Recognize text would, with the real text: the old layer is replaced.
+    let found = vec![pdfcraft_engine::ocr::OcrPage { page: 0, words: vec![word("سلام", 40.0)], already_on_page: 0, skipped: None }];
+    s.apply_ocr(id, &found).unwrap();
+    assert!(s.has_ocr_layer(id, 0), "still one layer, the old one replaced");
+    let after = text_of(&s);
+    assert!(after.contains("سلام"), "the new reading is the page's text: {after:?}");
+    assert!(!after.contains("to a"), "the old reading is gone: {after:?}");
+}
+
 /// Visible text is not OCR: a styled rewrite of stretched text keeps its width, draws no cover
 /// and stays visible.
 #[test]
