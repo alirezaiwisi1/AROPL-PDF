@@ -1244,16 +1244,24 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             withContext(Dispatchers.IO) { runCatching { eng.prepareOcrModels(getApplication()) } }
             busy = null
             val status = runCatching { eng.tool("ocr_status") }.getOrNull()
-            if (status?.optBoolean("available", false) != true) {
+            val latin = status?.optBoolean("available", false) == true
+            val persian = withContext(Dispatchers.IO) { io.github.artcraftandroid.pdfcraft.engine.PersianText.available(getApplication()) }
+            if (!latin && !persian) {
                 tell(text(R.string.msg_ocr_not_installed))
                 return@launch
             }
             busy = text(R.string.msg_busy_recognizing)
             try {
-                val r = eng.tool("ocr_recognize", mapOf("doc" to doc.id))
-                refresh(doc)
-                val pages = r.optJSONArray("pages")
-                val n = (0 until (pages?.length() ?: 0)).count { pages?.optJSONObject(it)?.has("skipped") == false }
+                // The bundled models read Latin script; a Persian scan reads as nothing there, so
+                // pages they found no words on are read again with Tesseract's Persian model.
+                var n = 0
+                if (latin) {
+                    val r = eng.tool("ocr_recognize", mapOf("doc" to doc.id))
+                    refresh(doc)
+                    val pages = r.optJSONArray("pages")
+                    n = (0 until (pages?.length() ?: 0)).count { pages?.optJSONObject(it)?.has("skipped") == false }
+                }
+                if (persian) n += readPersian(eng, doc.id, doc.pageCount)
                 if (n > 0) {
                     success = SuccessBanner(text(R.string.msg_ocr_done)) { undo(doc) }
                 } else {
@@ -1265,6 +1273,32 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 busy = null
             }
         }
+    }
+
+    /**
+     * Read every page of document [docId] that still has no text with Tesseract's Persian model,
+     * and add what it finds as that page's text layer. Returns the number of pages that gained
+     * text. A page with text of its own (including an earlier Persian layer) is left alone.
+     */
+    private suspend fun readPersian(eng: io.github.artcraftandroid.pdfcraft.engine.Engine, docId: Long, pageCount: Int): Int {
+        val ctx = getApplication<android.app.Application>()
+        var pages = 0
+        for (p in 0 until pageCount) {
+            val empty = withContext(Dispatchers.Default) { runCatching { eng.session.pagePlainText(docId, p.toUInt()) }.getOrDefault("").isBlank() }
+            if (!empty) continue
+            busy = text(R.string.msg_busy_recognizing)
+            val scale = 300f / 72f
+            val bitmap = withContext(Dispatchers.IO) {
+                runCatching { withContext(eng.renders) { eng.session.renderPage(docId, p.toUInt(), scale, null).toBitmap() } }.getOrNull()
+            } ?: continue
+            val found = withContext(Dispatchers.IO) { io.github.artcraftandroid.pdfcraft.engine.PersianText.recognise(ctx, p, bitmap, scale) }
+            bitmap.recycle()
+            if (found.isEmpty()) continue
+            val words = found.map { mapOf("text" to it.text, "rect" to it.rect.map { v -> v.toDouble() }) }
+            runCatching { eng.tool("ocr_add_words", mapOf("doc" to docId, "page" to p + 1, "words" to words)) }
+                .onSuccess { pages++ }
+        }
+        return pages
     }
 
     /** A finished job's green banner over the viewer's bar, with Undo. */
@@ -2570,6 +2604,12 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             if (runCatching { eng.tool("ocr_status") }.getOrNull()?.optBoolean("available", false) == true) {
                 busy = text(R.string.msg_busy_recognizing)
                 runCatching { eng.tool("ocr_recognize", mapOf("doc" to id)) }
+            }
+            // a Persian scan reads as nothing in the Latin models: read what they left empty
+            withContext(Dispatchers.IO) { runCatching { io.github.artcraftandroid.pdfcraft.engine.PersianText.prepare(getApplication()) } }
+            if (withContext(Dispatchers.IO) { io.github.artcraftandroid.pdfcraft.engine.PersianText.available(getApplication()) }) {
+                val pages = eng.tool("doc_info", mapOf("doc" to id)).optJSONArray("pages")?.length() ?: 0
+                readPersian(eng, id, pages)
             }
             val out = tempFile("pdf")
             eng.tool("doc_save", mapOf("doc" to id, "path" to out.absolutePath, "full" to true))

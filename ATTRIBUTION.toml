@@ -2343,6 +2343,17 @@ usage = "UI font, embedded in the app; demo PDF labels"
 sha256 = "78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3"
 
 [[asset]]
+path = "assets/models/fas.traineddata"
+title = "Tesseract Persian traineddata (tessdata_fast)"
+author = "The Tesseract OCR Project Authors"
+source = "https://github.com/tesseract-ocr/tessdata_fast (fas.traineddata)"
+licence = "Apache-2.0"
+licence_file = "assets/models/fas.traineddata.LICENCE.txt"
+kind = "model"
+usage = "Text recognition of Persian (and Arabic-script) scans on Android, run by Tesseract4Android (Apache-2.0): the bundled ocrs models read Latin script only, so a Persian scan had no text to search, select or read aloud"
+sha256 = "db1c0a91208aff00d3cf1ed2c1d23f76419afd5f024688b4f71adc3f2ce4a505"
+
+[[asset]]
 path = "assets/fonts/NotoSansArabic.ttf"
 title = "Noto Sans Arabic"
 author = "The Noto Project Authors"

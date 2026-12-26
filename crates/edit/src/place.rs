@@ -403,10 +403,25 @@ pub(crate) fn place_inside_wrapper(doc: &mut Document, page: &pdfcraft_model::Pa
     Ok(())
 }
 
-/// Draw `content` on top of a page (0-based) as permanent page content, with standard Helvetica
-/// available as `/PCHelv`. The stream is tagged `tag` (not a mark kind, so Remove never takes
-/// it away); the original content is wrapped in q/Q first. Used for applied redaction boxes.
-/// Returns the new content stream.
+/// Put a font (a reference into this document) into `page`'s own resources under a free name and
+/// return that name, so content stamped on the page can draw with it.
+pub fn add_shaped_font(doc: &mut Document, page: usize, name: &str, font: ObjRef) -> Result<String, EditError> {
+    let all = page_list(doc);
+    check(&[page], all.len())?;
+    let mut resources = all[page].dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let mut fonts = resources.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    let mut chosen = name.to_string();
+    let mut suffix = 0usize;
+    while fonts.contains(chosen.as_bytes()) {
+        suffix = suffix.saturating_add(1);
+        chosen = format!("{name}_{suffix}");
+    }
+    fonts.set(chosen.clone().into_bytes(), Object::Ref(font));
+    resources.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(all[page].obj, |d| d.set(b"Resources".to_vec(), Object::Dict(resources)))?;
+    Ok(chosen)
+}
+
 pub fn stamp(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
     let all = page_list(doc);
     check(&[page], all.len())?;

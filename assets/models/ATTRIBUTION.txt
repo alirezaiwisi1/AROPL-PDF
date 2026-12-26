@@ -11,3 +11,10 @@ text-recognition.rten
   by Robert Knight (ocrs-models; trained on HierText, CC-BY-SA-4.0)
   from https://github.com/robertknight/ocrs-models (the models ocrs downloads; model card: https://huggingface.co/robertknight/ocrs, cc-by-sa-4.0)
   licence: CC-BY-SA-4.0 (https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt; full text in text-recognition.rten.LICENCE.txt)
+
+fas.traineddata
+  Tesseract Persian model (tessdata_fast)
+  by The Tesseract OCR Project Authors
+  from https://github.com/tesseract-ocr/tessdata_fast (fas.traineddata)
+  licence: Apache-2.0 (full text in fas.traineddata.LICENCE.txt)
+  Read by Tesseract4Android (Apache-2.0) on Android for Persian scans, which the ocrs models above can't read.

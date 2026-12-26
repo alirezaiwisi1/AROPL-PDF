@@ -227,6 +227,14 @@ abstract class OcrModels : DefaultTask() {
         if (files.none { it.extension == "rten" }) return
         out.mkdirs()
         for (f in files) f.copyTo(File(out, f.name), overwrite = true)
+        // Tesseract's own models (Persian, …) read what the Latin ones can't; they live in a
+        // folder of their own because Tesseract wants <dir>/<lang>.traineddata.
+        val tess = File(outputDir.get().asFile, "tessdata")
+        tess.deleteRecursively()
+        val trained = files.filter { it.extension == "traineddata" }
+        if (trained.isEmpty()) return
+        tess.mkdirs()
+        for (f in trained) f.copyTo(File(tess, f.name), overwrite = true)
     }
 }
 
@@ -334,6 +342,7 @@ androidComponents {
                 File(assetsDir, "icons/LICENSE-lucide.txt") to "licences/LICENSE-lucide.txt",
                 File(assetsDir, "fonts/OFL-DancingScript.txt") to "licences/OFL-DancingScript.txt",
                 File(assetsDir, "fonts/OFL-NotoSansArabic.txt") to "licences/OFL-NotoSansArabic.txt",
+                File(assetsDir, "models/fas.traineddata.LICENCE.txt") to "licences/LICENSE-tesseract.txt",
                 File(cargoWorkspaceDir, "vendor/hayro-interpret/assets/LICENSE_FOXIT") to "licences/LICENSE-foxit.txt",
             )
             files.from(map.keys)
@@ -372,5 +381,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.exifinterface)
     implementation(libs.jna) { artifact { type = "aar" } }
+    // Persian (and other) text recognition for scans, offline
+    implementation(libs.tesseract4android)
     testImplementation(libs.junit)
 }

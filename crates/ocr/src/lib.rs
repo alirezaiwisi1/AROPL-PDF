@@ -217,17 +217,176 @@ fn num(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
+/// Whether `text` has Arabic-script letters (Persian, Arabic, Urdu): a word written right to left.
+pub fn is_arabic_script(text: &str) -> bool {
+    text.chars().any(|c| matches!(u32::from(c), 0x0600..=0x06ff | 0x0750..=0x077f | 0x08a0..=0x08ff | 0xfb50..=0xfdff | 0xfe70..=0xfeff))
+}
+
+/// The Arabic face's shapes of one layer's words: what the `/PCAr` Type 3 font holds and where
+/// each glyph sits inside its word's box.
+pub struct ArabicLayer {
+    words: Vec<WordShape>,
+}
+
+/// One Arabic word's shaped glyphs, in drawing order (right to left).
+struct WordShape {
+    /// Which word of the layer this is, so the layer can find it again.
+    word: usize,
+    /// Each glyph's code in the font, where it starts along the word (a fraction of the word's
+    /// width) and the characters it stands for.
+    glyphs: Vec<(u8, f64, u32, String)>,
+}
+
+impl ArabicLayer {
+    /// The resource name the layer draws the font with.
+    pub const NAME: &'static str = "PCAr";
+
+    /// Shape every Arabic-script word of `words` in the bundled Arabic face (Persian, Arabic,
+    /// Urdu). `None` when there are none, or when their glyphs would overrun one Type 3 font.
+    pub fn new(words: &[PlacedWord]) -> Option<Self> {
+        let face = pdfcraft_fonts::document_arabic_font()?;
+        let mut out = Vec::new();
+        let mut codes = 0usize;
+        for (i, w) in words.iter().enumerate() {
+            if !is_arabic_script(&w.text) {
+                continue;
+            }
+            let run = pdfcraft_fonts::source_shaping::shape(face.bytes, &w.text).ok()?;
+            if run.glyphs.is_empty() || !(run.advance.is_finite() && run.advance > 0.0) {
+                continue;
+            }
+            let mut glyphs = Vec::with_capacity(run.glyphs.len());
+            for g in &run.glyphs {
+                codes += 1;
+                let code = u8::try_from(codes).ok()?;
+                glyphs.push((code, g.position[0] / run.advance, g.id.to_u32(), g.text.clone()));
+            }
+            out.push(WordShape { word: i, glyphs });
+        }
+        (!out.is_empty()).then_some(ArabicLayer { words: out })
+    }
+
+    /// The glyphs of word `word` (its index in the layer's words), if it has Arabic in it.
+    fn word(&self, word: usize) -> Option<&WordShape> {
+        self.words.iter().find(|w| w.word == word)
+    }
+}
+
+/// The `/PCAr` Type 3 font of `layer`: a code per glyph, drawn from the bundled Arabic face and
+/// mapped back to its characters, so the layer carries Persian text and no font file is embedded.
+pub fn arabic_font_object(doc: &mut pdfcraft_cos::Document, layer: &ArabicLayer) -> pdfcraft_cos::ObjRef {
+    use pdfcraft_cos::{Dict, Object, PdfString, Stream};
+    let mut charprocs = Dict::new();
+    let mut differences = vec![Object::Int(1)];
+    let mut widths = Vec::new();
+    let mut bbox = [0.0f64; 4];
+    let mut to_unicode = Vec::new();
+    for (code, _start, id, text) in layer.words.iter().flat_map(|w| &w.glyphs) {
+        // Glyph space is 1000 units per em.
+        let mut paths = Vec::new();
+        let mut ink: Option<[f64; 4]> = None;
+        if let Ok(g) = pdfcraft_fonts::arabic_glyph(*id) {
+            for contour in &g.contours {
+                for (j, p) in contour.iter().enumerate() {
+                    paths.extend(format!("{} {} {}\n", num(p[0] * 1000.0), num(p[1] * 1000.0), if j == 0 { "m" } else { "l" }).bytes());
+                }
+                paths.extend_from_slice(b"h\n");
+                ink = Some(ink.map_or(g.bbox, |a| [a[0].min(g.bbox[0]), a[1].min(g.bbox[1]), a[2].max(g.bbox[2]), a[3].max(g.bbox[3])]));
+            }
+        }
+        let [x0, y0, x1, y1] =
+            ink.map_or([0.0; 4], |b| [(b[0] * 1000.0).floor(), (b[1] * 1000.0).floor(), (b[2] * 1000.0).ceil(), (b[3] * 1000.0).ceil()]);
+        bbox = [bbox[0].min(x0), bbox[1].min(y0), bbox[2].max(x1), bbox[3].max(y1)];
+        let mut proc = format!("0 0 {} {} {} {} d1\n", num(x0), num(y0), num(x1), num(y1)).into_bytes();
+        if !paths.is_empty() {
+            proc.extend(paths);
+            proc.extend_from_slice(b"f\n");
+        }
+        let glyph = format!("g{code:02X}");
+        charprocs.set(glyph.clone().into_bytes(), Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), &proc)))));
+        differences.push(Object::name(&glyph));
+        widths.push(Object::Real(1000.0));
+        if !text.is_empty() {
+            let hex: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+            to_unicode.push(format!("<{code:02X}> <{hex}>\n"));
+        }
+    }
+    let mut cmap = String::from(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapType 2 def\n1 begincodespacerange\n<01> <FF>\nendcodespacerange\n",
+    );
+    // A CMap block holds at most 100 entries.
+    for block in to_unicode.chunks(100) {
+        cmap.push_str(&format!("{} beginbfchar\n{}endbfchar\n", block.len(), block.concat()));
+    }
+    cmap.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    let cmap = doc.add(Object::Stream(Stream::flate(Dict::new(), cmap.as_bytes())));
+    let family = pdfcraft_fonts::document_arabic_font().map_or("Arabic", |f| f.family);
+    let mut descriptor = Dict::new();
+    descriptor.set(b"Type".to_vec(), Object::name("FontDescriptor"));
+    descriptor.set(b"FontName".to_vec(), Object::name(&family.replace(' ', "")));
+    descriptor.set(b"FontFamily".to_vec(), Object::String(PdfString::literal(family.as_bytes().to_vec())));
+    descriptor.set(b"Flags".to_vec(), Object::Int(4));
+    descriptor.set(b"ItalicAngle".to_vec(), Object::Int(0));
+    let mut encoding = Dict::new();
+    encoding.set(b"Type".to_vec(), Object::name("Encoding"));
+    encoding.set(b"Differences".to_vec(), Object::Array(differences));
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type3"));
+    font.set(b"FontDescriptor".to_vec(), Object::Ref(doc.add(Object::Dict(descriptor))));
+    font.set(b"FontBBox".to_vec(), Object::Array(bbox.iter().map(|v| Object::Real(*v)).collect()));
+    font.set(
+        b"FontMatrix".to_vec(),
+        Object::Array(vec![Object::Real(0.001), Object::Int(0), Object::Int(0), Object::Real(0.001), Object::Int(0), Object::Int(0)]),
+    );
+    font.set(b"FirstChar".to_vec(), Object::Int(1));
+    font.set(b"LastChar".to_vec(), Object::Int(i64::from(widths.len() as u16)));
+    font.set(b"Widths".to_vec(), Object::Array(widths));
+    font.set(b"Encoding".to_vec(), Object::Dict(encoding));
+    font.set(b"CharProcs".to_vec(), Object::Dict(charprocs));
+    font.set(b"ToUnicode".to_vec(), Object::Ref(cmap));
+    doc.add(Object::Dict(font))
+}
+
 /// Page content that writes `words` as invisible text in `/PCHelv` (standard Helvetica,
 /// WinAnsiEncoding), each word stretched to its box so selection and search highlight the
 /// right place. Marked content `/OCR` so it can be told apart from the page's own text.
-/// A word WinAnsiEncoding can't hold (Persian, Arabic, …) is left out rather than written as
-/// `?`, which would put `?????` in the page's text for good.
-pub fn text_layer(words: &[PlacedWord]) -> Vec<u8> {
+///
+/// Arabic-script words (Persian, Arabic, Urdu) can't be held by WinAnsiEncoding, so when
+/// `arabic` names the page's [`arabic_font_object`] they are drawn glyph by glyph in it, each
+/// over its own part of the word's box. Words neither font can show are left out rather than
+/// written as `?`, which would put `?????` in the page for good.
+pub fn text_layer(words: &[PlacedWord], arabic: Option<(&str, &ArabicLayer)>) -> Vec<u8> {
     // `3 Tr` and the font are graphics state, which `ET` doesn't reset: without `q … Q` they
     // would stay set for every later content stream on the page, so text added after OCR (a
     // header or footer) drew invisibly (#3029).
     let mut out = b"/OCR BMC\nq\nBT\n3 Tr\n/PCHelv 1 Tf\n".to_vec();
-    for w in words {
+    for (i, w) in words.iter().enumerate() {
+        let (top, bottom) = ink_extent(&w.text);
+        if is_arabic_script(&w.text) {
+            let Some((name, layer)) = arabic else { continue };
+            let Some(shape) = layer.word(i) else { continue };
+            if shape.glyphs.is_empty() {
+                continue;
+            }
+            // The word's box in user space: the shaped run runs right to left, so glyph `s` sits
+            // `s` of the word's width back from its right end. The size is the box's height, so
+            // each glyph's box is as tall as the word and the line reads as one word. The span's
+            // `/ActualText` keeps the word in typing order for copy, search and reading aloud,
+            // which would otherwise follow the glyphs right to left.
+            let size = w.up[0].hypot(w.up[1]);
+            let logical: String = w.text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+            out.extend_from_slice(format!("/Span <</ActualText <FEFF{logical}>>> BDC\n").as_bytes());
+            out.extend_from_slice(format!("/{name} {} Tf\n", num(size)).as_bytes());
+            for (code, start, ..) in &shape.glyphs {
+                let at = [w.origin[0] + w.across[0] * (1.0 - start), w.origin[1] + w.across[1] * (1.0 - start)];
+                out.extend_from_slice(format!("1 0 0 1 {} {} Tm ", num(at[0]), num(at[1])).as_bytes());
+                out.extend(pdfcraft_fonts::literal(&[*code]));
+                out.extend_from_slice(b" Tj\n");
+            }
+            out.extend_from_slice(b"EMC\n");
+            continue;
+        }
         if pdfcraft_fonts::first_undrawable(&w.text).is_some() {
             continue;
         }
@@ -238,11 +397,11 @@ pub fn text_layer(words: &[PlacedWord]) -> Vec<u8> {
         }
         // The em square: the word's own ink (cap height or x-height, descenders or not) spans the
         // box, so the text is as tall as the scanned word; its width is stretched to fit the word.
-        let (top, bottom) = ink_extent(&w.text);
         let em = [w.up[0] / (top - bottom), w.up[1] / (top - bottom)];
         let ax = [w.across[0] / width, w.across[1] / width];
         let o = [w.origin[0] - em[0] * bottom, w.origin[1] - em[1] * bottom];
         let m = [ax[0], ax[1], em[0], em[1], o[0], o[1]];
+        out.extend_from_slice(b"/PCHelv 1 Tf\n");
         let nums: Vec<String> = m.iter().map(|v| num(*v)).collect();
         out.extend_from_slice(nums.join(" ").as_bytes());
         out.extend_from_slice(b" Tm ");
@@ -276,18 +435,27 @@ mod tests {
     }
 
     #[test]
-    fn text_layer_never_writes_a_question_mark_for_text_win_ansi_lacks() {
+    fn persian_words_are_written_in_the_arabic_font_and_never_as_question_marks() {
         let arabic = PlacedWord { text: "سلام".into(), origin: [10.0, 20.0], across: [30.0, 0.0], up: [0.0, 9.3] };
-        let latin = PlacedWord { text: "Hi".into(), origin: [10.0, 20.0], across: [30.0, 0.0], up: [0.0, 9.3] };
-        let s = String::from_utf8(text_layer(&[arabic, latin])).unwrap();
+        let latin = PlacedWord { text: "Hi".into(), origin: [50.0, 20.0], across: [10.0, 0.0], up: [0.0, 9.3] };
+        let words = [arabic, latin];
+        let Some(layer) = ArabicLayer::new(&words) else {
+            eprintln!("skipping: this build has no Arabic face");
+            return;
+        };
+        let s = String::from_utf8(text_layer(&words, Some(("PCAr", &layer)))).unwrap();
         assert!(!s.contains('?'), "{s}");
+        assert!(s.contains("/PCAr 9.3 Tf"), "{s}");
         assert!(s.contains("(Hi) Tj"), "{s}");
+        // Without the font the Persian word is left out, never written as `?`.
+        let alone = String::from_utf8(text_layer(&words[..1], None)).unwrap();
+        assert!(!alone.contains('?') && !alone.contains("Tj"), "{alone}");
     }
 
     #[test]
     fn text_layer_is_invisible_text_fitted_to_each_box() {
         let w = PlacedWord { text: "Hi".into(), origin: [10.0, 20.0], across: [30.0, 0.0], up: [0.0, 9.3] };
-        let s = String::from_utf8(text_layer(&[w])).unwrap();
+        let s = String::from_utf8(text_layer(&[w], None)).unwrap();
         assert!(s.contains("3 Tr") && s.contains("/PCHelv 1 Tf"), "{s}");
         let width = helvetica_width("Hi", 1.0);
         // "Hi" has no descender: its box spans the cap height, from the baseline up.
@@ -301,7 +469,7 @@ mod tests {
     #[test]
     fn the_layer_restores_the_graphics_state_it_changes() {
         let w = PlacedWord { text: "Hi".into(), origin: [10.0, 20.0], across: [30.0, 0.0], up: [0.0, 9.3] };
-        let s = String::from_utf8(text_layer(&[w])).unwrap();
+        let s = String::from_utf8(text_layer(&[w], None)).unwrap();
         let mut depth = 0_i32;
         for token in s.split_ascii_whitespace() {
             match token {
@@ -327,7 +495,7 @@ mod tests {
         assert_eq!(ink_extent("Corporation"), (CAP_HEIGHT, -DESCENT));
         assert_eq!(ink_extent("--"), (BOX_EM - DESCENT, -DESCENT));
         let w = PlacedWord { text: "gap".into(), origin: [0.0, 100.0], across: [20.0, 0.0], up: [0.0, 7.3] };
-        let s = String::from_utf8(text_layer(&[w])).unwrap();
+        let s = String::from_utf8(text_layer(&[w], None)).unwrap();
         let em = 7.3 / (X_HEIGHT + DESCENT);
         assert!(s.contains(&format!(" 0 0 {} 0 {} Tm (gap) Tj", num(em), num(100.0 + em * DESCENT))), "{s}");
     }

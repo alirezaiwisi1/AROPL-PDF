@@ -18,6 +18,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Tesseract4Android (Apache-2.0): offline text recognition, with a Persian model
+        maven("https://jitpack.io")
     }
 }
 

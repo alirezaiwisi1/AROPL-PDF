@@ -181,6 +181,34 @@ fn stretched_visible() -> std::sync::Arc<Vec<u8>> {
     std::sync::Arc::new(pdfcraft_cos::write_full(&d, &SaveOptions::default()).unwrap())
 }
 
+/// A Persian word written as an OCR layer over a blank page is the page's own text: selectable,
+/// searchable and read aloud, never `?`. The layer uses the Arabic face's shaped glyphs, so the
+/// page also draws without needing any font installed.
+#[test]
+fn persian_ocr_words_are_searchable_text_in_the_page() {
+    if pdfcraft_fonts::document_arabic_font().is_none() {
+        eprintln!("skipping: this build has no Arabic face");
+        return;
+    }
+    let mut s = Session::new();
+    let bytes = s.create_blank(612.0, 792.0, 1).unwrap();
+    let id = s.open("fa.pdf", None, bytes, None).unwrap();
+    // View space (y down, points): a word near the top-left, 40 × 14 points.
+    let word = PlacedWord { text: "سلام".into(), origin: [72.0, 700.0], across: [40.0, 0.0], up: [0.0, 14.0] };
+    s.apply(id, Edit::AddOcrText { page: 0, words: vec![word] }).unwrap();
+    let doc = s.get(id).unwrap();
+    let out = PageRenderer::new(doc.bytes.clone(), Default::default()).render(RenderRequest {
+        page: 0,
+        kind: pdfcraft_render::RequestKind::Text,
+        scale: 1.0,
+        ..Default::default()
+    });
+    assert!(out.error.is_none(), "{:?}", out.error);
+    let text = out.text.expect("text").plain_text();
+    assert!(text.contains("سلام"), "the Persian word is the page's text: {text:?}");
+    assert!(!text.contains('?'), "{text:?}");
+}
+
 /// Visible text is not OCR: a styled rewrite of stretched text keeps its width, draws no cover
 /// and stays visible.
 #[test]
