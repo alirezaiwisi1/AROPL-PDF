@@ -199,13 +199,15 @@ pub fn looks_unread(text: &str) -> bool {
     if letters.is_empty() {
         return false;
     }
+    // A reading has a vowel and a word of at least three letters; the rubbish the Latin models
+    // make of Arabic script is vowel-less or wordless ("to a ", "u u", "|").
     let vowels = letters.iter().filter(|c| matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y')).count();
     let longest = text
         .split(|c: char| !c.is_ascii_alphabetic())
         .map(|w| w.chars().filter(|c| c.is_ascii_lowercase()).count())
         .max()
         .unwrap_or(0);
-    letters.len() <= 6 || vowels == 0 || longest < 3
+    vowels == 0 || longest < 3
 }
 
 /// Re-read the lines the Latin models couldn't with the Arabic model, and keep whichever reading

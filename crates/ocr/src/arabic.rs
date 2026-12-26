@@ -222,6 +222,19 @@ mod tests {
     }
 
     #[test]
+    fn latin_rubbish_is_told_from_a_real_reading() {
+        // What the Latin models make of a Persian line.
+        assert!(crate::looks_unread("to a "));
+        assert!(crate::looks_unread("u u"));
+        // What they make of Latin text: left alone.
+        assert!(!crate::looks_unread("Annual report"));
+        assert!(!crate::looks_unread("Table"));
+        assert!(!crate::looks_unread("Note"));
+        assert!(!crate::looks_unread("2019"));
+        assert!(!crate::looks_unread(""));
+    }
+
+    #[test]
     fn mostly_arabic_text_is_recognised_by_script() {
         assert!(is_arabic_text("سلام دنیا"));
         assert!(is_arabic_text("Report: گزارش سالانه 2019"));
