@@ -1280,7 +1280,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
      * and add what it finds as that page's text layer. Returns the number of pages that gained
      * text. A page with text of its own (including an earlier Persian layer) is left alone.
      */
-    private suspend fun readPersian(eng: io.github.artcraftandroid.pdfcraft.engine.Engine, docId: Long, pageCount: Int): Int {
+    private suspend fun readPersian(eng: io.github.artcraftandroid.pdfcraft.engine.Engine, docId: ULong, pageCount: Int): Int {
         val ctx = getApplication<android.app.Application>()
         var pages = 0
         for (p in 0 until pageCount) {
@@ -1291,7 +1291,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             val bitmap = withContext(Dispatchers.IO) {
                 runCatching { withContext(eng.renders) { eng.session.renderPage(docId, p.toUInt(), scale, null).toBitmap() } }.getOrNull()
             } ?: continue
-            val found = withContext(Dispatchers.IO) { io.github.artcraftandroid.pdfcraft.engine.PersianText.recognise(ctx, p, bitmap, scale) }
+            val found = withContext(Dispatchers.IO) { io.github.artcraftandroid.pdfcraft.engine.PersianText.recognise(ctx, bitmap, scale) }
             bitmap.recycle()
             if (found.isEmpty()) continue
             val words = found.map { mapOf("text" to it.text, "rect" to it.rect.map { v -> v.toDouble() }) }
@@ -2609,7 +2609,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             withContext(Dispatchers.IO) { runCatching { io.github.artcraftandroid.pdfcraft.engine.PersianText.prepare(getApplication()) } }
             if (withContext(Dispatchers.IO) { io.github.artcraftandroid.pdfcraft.engine.PersianText.available(getApplication()) }) {
                 val pages = eng.tool("doc_info", mapOf("doc" to id)).optJSONArray("pages")?.length() ?: 0
-                readPersian(eng, id, pages)
+                readPersian(eng, id.toULong(), pages)
             }
             val out = tempFile("pdf")
             eng.tool("doc_save", mapOf("doc" to id, "path" to out.absolutePath, "full" to true))

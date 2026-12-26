@@ -45,7 +45,7 @@ object PersianText {
      * pixels), in the first shipped model that is ready. Empty when nothing was read.
      * Blocking: call off the main thread.
      */
-    fun recognise(context: Context, page: Int, bitmap: Bitmap, scale: Float): List<RecognisedWord> {
+    fun recognise(context: Context, bitmap: Bitmap, scale: Float): List<RecognisedWord> {
         val dir = prepare(context) ?: return emptyList()
         val api = TessBaseAPI()
         try {
@@ -56,7 +56,7 @@ object PersianText {
             // hOCR carries every word with its box (`<span class='ocrx_word'
             // title='bbox l t r b'>`), which is all the text layer needs; the 4.9 API has no word
             // bounding boxes of its own.
-            val hocr = api.getHOCRText(0) ?: return emptyList()
+            val hocr: String = api.getHOCRText(0)
             return wordsOf(hocr, scale)
         } catch (e: Throwable) {
             return emptyList()
@@ -70,7 +70,7 @@ object PersianText {
      * The words in Tesseract's hOCR output, with boxes in points (`scale` pixels per point).
      * Words are read in the order the page's lines give them.
      */
-    private fun wordsOf(hocr: String, scale: Float): List<RecognisedWord> {
+    internal fun wordsOf(hocr: String, scale: Float): List<RecognisedWord> {
         val out = mutableListOf<RecognisedWord>()
         val box = Regex("""title\s*=\s*["']bbox\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)""")
         // One `ocrx_word` span per word; its text follows, HTML-escaped.
