@@ -138,16 +138,16 @@ impl Ocr {
 
     /// Recognise the text in an RGBA (or RGB, or grey) image, `width` × `height` pixels.
     ///
-    /// The Latin models read every line first. A line that comes out as Latin rubbish is read
-    /// again by the Arabic model ([`arabic`]) when it is installed: on a Persian page the Latin
-    /// models produce `to a `, `u u`, which is not a word any script would write, while the
-    /// Arabic model returns the line's real text. The result with the higher confidence is kept.
+    /// The Latin models read every line first. When the Arabic model is installed it also reads
+    /// the page's own lines ([`arabic::read_page`]); each line is then kept from whichever model
+    /// read it as a real line of text — Arabic script from the Arabic model, or a Latin reading
+    /// that is not rubbish.
     pub fn recognize(&self, pixels: &[u8], width: u32, height: u32) -> Result<Vec<Line>, OcrError> {
         self.recognize_with(pixels, width, height, None)
     }
 
     /// [`Ocr::recognize`] with the Arabic model (when `arabic` is given and installed) reading
-    /// the lines the Latin models can't.
+    /// the page's Arabic-script lines.
     pub fn recognize_with(
         &self,
         pixels: &[u8],
@@ -187,8 +187,68 @@ impl Ocr {
             .filter(|l| !l.words.is_empty())
             .collect();
         let Some(arabic) = arabic else { return Ok(latin) };
-        Ok(reread_arabic(latin, &rgb, width, height, arabic))
+        Ok(combine(latin, arabic.read_page(&rgb, width, height)))
     }
+}
+
+/// Put the two models' readings of a page together, line by line.
+///
+/// A line the Arabic model read as Arabic script is that line, whatever the Latin models made of
+/// it (their reading of a Persian line is Latin letters that look like words, so nothing about
+/// the letters can tell the two apart — the script can). A line the Arabic model did not read as
+/// script keeps the Latin reading, unless that reading is rubbish, in which case the Arabic
+/// model's reading is kept if it read anything at all.
+///
+/// Overlap is by box: the Latin detector's boxes for a Persian line are fragments of the line the
+/// Arabic model read whole, so any Latin line that falls inside an Arabic line's box is replaced
+/// by it.
+fn combine(latin: Vec<Line>, arabic: Vec<crate::arabic::ReadLine>) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
+    let mut used = vec![false; latin.len()];
+    for ar in arabic {
+        let script = crate::arabic::is_arabic_text(&ar.text);
+        // Which Latin lines this Arabic line covers: any word of theirs inside its box.
+        let mut inside = Vec::new();
+        for (i, line) in latin.iter().enumerate() {
+            if used[i] {
+                continue;
+            }
+            if line.words.iter().any(|w| overlaps(w.rect, ar.rect)) {
+                inside.push(i);
+            }
+        }
+        // The Latin reading of the same stretch of page, for comparison.
+        let latin_text: String = inside
+            .iter()
+            .flat_map(|i| latin[*i].words.iter())
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let keep_arabic = script || (!inside.is_empty() && looks_unread(&latin_text));
+        if keep_arabic && !ar.text.trim().is_empty() {
+            for i in &inside {
+                used[*i] = true;
+            }
+            out.push(Line { words: vec![Word { text: ar.text, rect: ar.rect }] });
+        }
+    }
+    for (i, line) in latin.into_iter().enumerate() {
+        if !used[i] {
+            out.push(line);
+        }
+    }
+    // Reading order: top to bottom, then left to right.
+    out.sort_by(|a, b| {
+        let ay = a.words.first().map(|w| w.rect[1]).unwrap_or(0.0);
+        let by = b.words.first().map(|w| w.rect[1]).unwrap_or(0.0);
+        ay.total_cmp(&by)
+    });
+    out
+}
+
+/// Whether two `[x0, y0, x1, y1]` boxes share any area.
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
 /// Whether a Latin model's reading of a line looks like the rubbish it produces on Arabic script:
@@ -208,54 +268,6 @@ pub fn looks_unread(text: &str) -> bool {
         .max()
         .unwrap_or(0);
     vowels == 0 || longest < 3
-}
-
-/// Re-read the lines the Latin models couldn't with the Arabic model, and keep whichever reading
-/// is the line's real text: the Arabic one when it is sure, or the Latin one when it is.
-fn reread_arabic(latin: Vec<Line>, rgb: &[u8], width: u32, height: u32, arabic: &crate::arabic::Recognizer) -> Vec<Line> {
-    let mut out = Vec::with_capacity(latin.len());
-    for mut line in latin {
-        let text: String = line.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-        if !looks_unread(&text) {
-            out.push(line);
-            continue;
-        }
-        // The line's box: every word of it, in pixels, with a little room for the marks that
-        // reach above and below.
-        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for w in &line.words {
-            x0 = x0.min(w.rect[0]);
-            y0 = y0.min(w.rect[1]);
-            x1 = x1.max(w.rect[2]);
-            y1 = y1.max(w.rect[3]);
-        }
-        let pad = ((y1 - y0) * 0.15).max(1.0);
-        let (l, t) = ((x0 - pad).max(0.0) as u32, (y0 - pad).max(0.0) as u32);
-        let (r, b) = ((x1 + pad).min(width as f32) as u32, (y1 + pad).min(height as f32) as u32);
-        if r <= l || b <= t {
-            out.push(line);
-            continue;
-        }
-        let (cw, ch) = (r - l, b - t);
-        let mut crop = Vec::with_capacity((cw * ch * 3) as usize);
-        for y in t..b {
-            for x in l..r {
-                let i = ((y * width + x) * 3) as usize;
-                crop.extend_from_slice(&rgb[i..i + 3]);
-            }
-        }
-        let Ok(read) = arabic.read_line(&crop, cw, ch) else {
-            out.push(line);
-            continue;
-        };
-        // Keep the Arabic reading when it is Arabic script, or when the Latin one was useless.
-        let better = crate::arabic::is_arabic_text(&read.text) || read.confidence > 0.5;
-        if better && !read.text.trim().is_empty() {
-            line.words = vec![Word { text: read.text, rect: [l as f32, t as f32, r as f32, b as f32] }];
-        }
-        out.push(line);
-    }
-    out
 }
 
 /// A word placed on a page, in PDF user space: the bottom-left corner of its box, and the

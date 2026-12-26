@@ -43,6 +43,70 @@ const PIXELS_PER_CHAR: u32 = 10;
 pub struct ReadLine {
     pub text: String,
     pub confidence: f32,
+    /// The line's box in the image it was read from: `[left, top, right, bottom]` pixels.
+    pub rect: [f32; 4],
+}
+
+/// The boxes of the text lines in an image, top to bottom: bands of rows that carry ink, cut
+/// down to the ink's extent across. A band shorter than a line of text is a rule or a speck,
+/// not a line, and is dropped; so is one that is very wide and very thin (an underline).
+pub fn line_boxes(pixels: &[u8], width: u32, height: u32) -> Vec<[f32; 4]> {
+    let (w, h) = (width as usize, height as usize);
+    if pixels.len() < w * h * 3 {
+        return Vec::new();
+    }
+    let dark = |x: usize, y: usize| -> bool {
+        let i = (y * w + x) * 3;
+        // Dark ink on light paper; mid-grey counts so a soft scan still reads.
+        let (r, g, b) = (pixels[i] as u32, pixels[i + 1] as u32, pixels[i + 2] as u32);
+        (r * 3 + g * 6 + b) / 10 < 160
+    };
+    // Ink per row: enough to be text, not scanner noise.
+    let rows: Vec<bool> = (0..h).map(|y| (0..w).filter(|x| dark(*x, y)).count() > (w / 400).max(2)).collect();
+    let mut boxes = Vec::new();
+    let mut start: Option<usize> = None;
+    let push = |y0: usize, y1: usize, boxes: &mut Vec<[f32; 4]>| {
+        // A line of text is taller than a few pixels; a hairline rule is not.
+        if y1 - y0 < 6 {
+            return;
+        }
+        let (mut x0, mut x1) = (w, 0usize);
+        for y in y0..y1 {
+            for x in 0..w {
+                if dark(x, y) {
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                }
+            }
+        }
+        let (lw, lh) = ((x1 + 1).saturating_sub(x0), y1 - y0);
+        if lw < 8 || lh > lw * 2 {
+            return;
+        }
+        // Room around the ink: the model expects the line's full height, and marks reach above
+        // and below the band that carried them.
+        let pad = (lh / 4).max(2);
+        boxes.push([
+            x0.saturating_sub(pad) as f32,
+            y0.saturating_sub(pad) as f32,
+            (x1 + pad + 1).min(w) as f32,
+            (y1 + pad).min(h) as f32,
+        ]);
+    };
+    for (y, &has) in rows.iter().enumerate() {
+        match (has, start) {
+            (true, None) => start = Some(y),
+            (false, Some(s)) => {
+                push(s, y, &mut boxes);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        push(s, h, &mut boxes);
+    }
+    boxes
 }
 
 /// The Arabic recogniser, loaded once (it takes a moment) and shared.
@@ -69,6 +133,37 @@ pub struct Recognizer {
 }
 
 impl Recognizer {
+    /// Find the lines of text in an image (RGB, `width` × `height`) and read each with the model.
+///
+/// The bundled Latin detector cannot find Arabic-script lines: it finds fragments of them (a
+/// word or two of a full-width line), so reading those boxes gives the model half a line and it
+/// answers with the half it saw. Lines are found here instead by the ink on the page: a band of
+/// rows with dark pixels is a line, and its extent across is the line's width. That is the
+/// horizontal-lines case a scanned page almost always is.
+pub fn read_page(&self, pixels: &[u8], width: u32, height: u32) -> Vec<ReadLine> {
+    let mut out = Vec::new();
+    for rect in line_boxes(pixels, width, height) {
+        let (l, t, r, b) = (rect[0] as u32, rect[1] as u32, rect[2] as u32, rect[3] as u32);
+        if r <= l || b <= t {
+            continue;
+        }
+        let (cw, ch) = (r - l, b - t);
+        let mut crop = Vec::with_capacity((cw * ch * 3) as usize);
+        for y in t..b {
+            for x in l..r {
+                let i = ((y * width + x) * 3) as usize;
+                crop.extend_from_slice(&pixels[i..i + 3]);
+            }
+        }
+        if let Ok(mut read) = self.read_line(&crop, cw, ch) {
+            if !read.text.trim().is_empty() {
+                read.rect = rect;
+                out.push(read);
+            }
+        }
+    }
+    out
+}
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
         let model = Model::load_file(path).map_err(|e| format!("loading {}: {e}", path.display()))?;
         let input = model.node_id("x").map_err(|e| format!("{}: no input x: {e}", path.display()))?;
@@ -163,7 +258,7 @@ fn decode(data: &[f32], cols: usize, classes: usize) -> ReadLine {
         previous = best;
     }
     let confidence = if kept == 0 { 0.0 } else { confidence / kept as f32 };
-    ReadLine { text: logical_order(&text), confidence }
+    ReadLine { text: logical_order(&text), confidence, rect: [0.0; 4] }
 }
 
 /// MinerU's `pred_reverse` (Apache-2.0): the model reads a right-to-left line left to right
