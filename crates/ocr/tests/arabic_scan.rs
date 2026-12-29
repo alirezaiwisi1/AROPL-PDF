@@ -83,3 +83,22 @@ fn a_persian_scan_line_is_read_as_persian_text() {
     assert!(hits >= 4, "read {:?} (confidence {:.2}), expected Persian for سلام دنیا", read.text, read.confidence);
     assert!(arabic::is_arabic_text(&read.text), "the reading is Arabic script, not Latin rubbish: {:?}", read.text);
 }
+
+/// A full-width line, as a page of a book has: about twenty times as wide as it is tall. The
+/// model reads it at its own width; squeezed into 320 columns it read `الحللللين`.
+#[test]
+fn a_full_width_persian_line_is_read_whole() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/models");
+    if !arabic::available(&dir) || pdfcraft_fonts::document_arabic_font().is_none() {
+        eprintln!("skipping: the PaddleOCR Arabic model or the Arabic face is not here");
+        return;
+    }
+    let recognizer = arabic::engine(&dir).expect("load");
+    let text = "از اینکه به من پیوستید متشکرم و از شما متشکرم که امشب به ما پیوستید";
+    let (w, h) = (2000, 100);
+    let line = persian_line(text, w, h);
+    let read = recognizer.read_line(&line, w, h).expect("read");
+    let words: Vec<&str> = text.split(' ').collect();
+    let found = words.iter().filter(|word| read.text.contains(**word)).count();
+    assert!(found * 2 >= words.len(), "read {:?} (confidence {:.2}): {found} of {} words", read.text, read.confidence, words.len());
+}

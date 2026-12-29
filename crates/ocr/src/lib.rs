@@ -344,23 +344,42 @@ impl ArabicLayer {
     pub const NAME: &'static str = "PCAr";
 
     /// Shape every Arabic-script word of `words` in the bundled Arabic face (Persian, Arabic,
-    /// Urdu). `None` when there are none, or when their glyphs would overrun one Type 3 font.
+    /// Urdu). `None` when there are none.
+    ///
+    /// A Type 3 font holds 255 codes, so each distinct glyph gets one code, shared by every word
+    /// that draws it: a page of Persian draws a few thousand glyphs but only a couple of hundred
+    /// different ones. (One code per drawn glyph overran the font on any real page, and the whole
+    /// page's Persian was left out of the layer, leaving only the Latin models' rubbish.) A word
+    /// whose new glyphs no longer fit is left out on its own, like a word no font can show.
     pub fn new(words: &[PlacedWord]) -> Option<Self> {
         let face = pdfcraft_fonts::document_arabic_font()?;
         let mut out = Vec::new();
-        let mut codes = 0usize;
+        let mut codes: std::collections::HashMap<(u32, String), u8> = std::collections::HashMap::new();
         for (i, w) in words.iter().enumerate() {
             if !is_arabic_script(&w.text) {
                 continue;
             }
-            let run = pdfcraft_fonts::source_shaping::shape(face.bytes, &w.text).ok()?;
+            let Ok(run) = pdfcraft_fonts::source_shaping::shape(face.bytes, &w.text) else { continue };
             if run.glyphs.is_empty() || !(run.advance.is_finite() && run.advance > 0.0) {
                 continue;
             }
+            let mut fresh: Vec<(u32, String)> = Vec::new();
+            for g in &run.glyphs {
+                let key = (g.id.to_u32(), g.text.clone());
+                if !codes.contains_key(&key) && !fresh.contains(&key) {
+                    fresh.push(key);
+                }
+            }
+            if codes.len() + fresh.len() > usize::from(u8::MAX) {
+                continue;
+            }
+            for key in fresh {
+                let Ok(code) = u8::try_from(codes.len() + 1) else { continue };
+                codes.insert(key, code);
+            }
             let mut glyphs = Vec::with_capacity(run.glyphs.len());
             for g in &run.glyphs {
-                codes += 1;
-                let code = u8::try_from(codes).ok()?;
+                let Some(&code) = codes.get(&(g.id.to_u32(), g.text.clone())) else { continue };
                 glyphs.push((code, g.position[0] / run.advance, g.id.to_u32(), g.text.clone()));
             }
             out.push(WordShape { word: i, glyphs });
@@ -383,7 +402,15 @@ pub fn arabic_font_object(doc: &mut pdfcraft_cos::Document, layer: &ArabicLayer)
     let mut widths = Vec::new();
     let mut bbox = [0.0f64; 4];
     let mut to_unicode = Vec::new();
+    // Codes are shared by the words that draw the same glyph, and handed out in the order the
+    // glyphs first appear: each code is defined once, in code order, as Differences and Widths
+    // need.
+    let mut defined = 0u8;
     for (code, _start, id, text) in layer.words.iter().flat_map(|w| &w.glyphs) {
+        if *code <= defined {
+            continue;
+        }
+        defined = *code;
         // Glyph space is 1000 units per em.
         let mut paths = Vec::new();
         let mut ink: Option<[f64; 4]> = None;
@@ -552,6 +579,34 @@ mod tests {
         // Without the font the Persian word is left out, never written as `?`.
         let alone = String::from_utf8(text_layer(&words[..1], None)).unwrap();
         assert!(!alone.contains('?') && !alone.contains("Tj"), "{alone}");
+    }
+
+    /// A real page of Persian: far more glyphs than a Type 3 font has codes. Every word is still
+    /// written in the Arabic font, glyphs shared between words share a code, and each code is
+    /// defined once.
+    #[test]
+    fn a_full_page_of_persian_stays_in_the_layer() {
+        let line = "از اینکه به من پیوستید متشکرم و از شما پروفسور هالیفولک متشکرم که امشب به ما پیوستید";
+        let words: Vec<PlacedWord> = (0..40)
+            .flat_map(|row| line.split(' ').enumerate().map(move |(i, t)| (row, i, t)))
+            .map(|(row, i, t)| PlacedWord { text: t.into(), origin: [500.0 - 30.0 * i as f64, 700.0 - 15.0 * row as f64], across: [25.0, 0.0], up: [0.0, 10.0] })
+            .collect();
+        if pdfcraft_fonts::document_arabic_font().is_none() {
+            eprintln!("skipping: this build has no Arabic face");
+            return;
+        }
+        let layer = ArabicLayer::new(&words).expect("a page of Persian has a layer");
+        let drawn: usize = layer.words.iter().map(|w| w.glyphs.len()).sum();
+        assert!(drawn > 255, "the page draws {drawn} glyphs");
+        assert_eq!(layer.words.len(), words.len(), "every Persian word is in the layer");
+        let s = String::from_utf8(text_layer(&words, Some(("PCAr", &layer)))).unwrap();
+        assert_eq!(s.matches("/ActualText").count(), words.len());
+        let mut doc = pdfcraft_cos::Document::new_empty();
+        let font = arabic_font_object(&mut doc, &layer);
+        let pdfcraft_cos::Object::Dict(d) = &*doc.get(font) else { panic!("font") };
+        let Some(pdfcraft_cos::Object::Array(widths)) = d.get(b"Widths") else { panic!("widths") };
+        let codes = layer.words.iter().flat_map(|w| &w.glyphs).map(|g| g.0).max().unwrap();
+        assert_eq!(widths.len(), usize::from(codes), "one width per code, each defined once");
     }
 
     #[test]

@@ -14,8 +14,7 @@
 //! The model is an ONNX file ([`ARABIC_MODEL`]); its alphabet is [`ARABIC_ALPHABET`], the
 //! `character_dict` of its `inference.yml`, with the CTC blank at index 0 and a space appended
 //! (PaddleOCR's `use_space_char`). A line is normalised the way PaddleOCR does it: resized to
-//! 48 pixels high at the model's aspect ratio (7:3), padded with white to the model's width
-//! step.
+//! 48 pixels high at its own aspect ratio, padded with white to at least 320 wide.
 
 use rten::Model;
 use rten_tensor::NdTensor;
@@ -32,10 +31,12 @@ pub const ARABIC_LANGUAGES: &[(&str, &str)] =
     &[("fa", "Persian"), ("ar", "Arabic"), ("ur", "Urdu"), ("ps", "Pashto"), ("ku", "Kurdish"), ("ug", "Uyghur")];
 
 /// Height the model reads at, and the width/height ratio it was trained on (PaddleOCR's
-/// `image_shape: [3, 48, 320]`: 48 high, 320 wide is the widest single "step").
+/// `image_shape: [3, 48, 320]`: 48 high, and never narrower than 320).
 const LINE_HEIGHT: u32 = 48;
 const WIDEST: u32 = 320;
-const PIXELS_PER_CHAR: u32 = 10;
+/// The widest line read in one go: a full-width line of a page at 300 dpi is ratio 20 or so
+/// (960 columns); this only bounds a strange crop (a page-wide band of ink a few pixels high).
+const WIDEST_LINE: u32 = 48 * 60;
 
 /// A line the model read: its text in logical reading order, and how sure it is (the mean of
 /// its kept columns' best class probabilities, 0–1).
@@ -190,9 +191,12 @@ pub fn read_page(&self, pixels: &[u8], width: u32, height: u32) -> Vec<ReadLine>
 /// −1…1 in the order PaddleOCR feeds it (each channel scaled to −1..1, mean 0.5, std 0.5).
 fn normalise(pixels: &[u8], width: u32, height: u32) -> (Vec<f32>, usize) {
     let ratio = width as f64 / height as f64;
-    let resized_w = ((LINE_HEIGHT as f64 * ratio).ceil() as u32).max(1);
-    let resized_w = resized_w.max(width.min(PIXELS_PER_CHAR)).min(WIDEST);
-    let cols = ((resized_w as f32 / WIDEST as f32).ceil() as usize * WIDEST as usize).min(WIDEST as usize);
+    // PaddleOCR keeps the line's aspect ratio: 48 high and as wide as that makes it, padded to
+    // at least the 320 it was trained on (`max_wh_ratio` starts at 320 / 48). Squeezing a
+    // full-width line into 320 columns left about four columns a letter, and the model read a
+    // line of Persian as `الحللللين`.
+    let resized_w = ((LINE_HEIGHT as f64 * ratio).ceil() as u32).clamp(1, WIDEST_LINE);
+    let cols = resized_w.max(WIDEST) as usize;
     let (rw, rh, c) = (resized_w as usize, LINE_HEIGHT as usize, cols);
     let mut out = vec![0f32; 3 * rh * c];
     // White where nothing is drawn.
