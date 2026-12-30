@@ -1252,7 +1252,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             }
             busy = text(R.string.msg_busy_recognizing)
             try {
-                // The engine reads Latin lines with the ocrs models and Arabic-script lines with
+                // The engine reads Latin lines with the PP-OCRv6 models and Arabic-script lines with
                 // the Ketab OCR Persian model, so a Persian scan comes back as Persian text here.
                 // Tesseract (fas) stays as a fallback for pages that still came back empty.
                 var n = 0

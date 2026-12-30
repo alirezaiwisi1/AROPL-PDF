@@ -1,6 +1,6 @@
 //! Persian (Arabic-script) recognition with Ketab OCR's line reader.
 //!
-//! The bundled ocrs models read Latin script only. A Persian scan read with them comes out as
+//! The bundled Latin models (PP-OCRv6) read Latin script only. A Persian scan read with them comes out as
 //! Latin-looking rubbish (`to a `, `u u`), which then sits on the page as if it were the text.
 //! Ketab OCR (iw4p/ketab-ocr, Apache-2.0, see ATTRIBUTION.toml) is a 5.6 M-parameter CTC reader
 //! trained for printed Persian. On the user's own scan it read 0.4 % of letters wrong where
@@ -535,6 +535,9 @@ mod tests {
         assert!(!crate::looks_unread("Table"));
         assert!(!crate::looks_unread("Note"));
         assert!(!crate::looks_unread("2019"));
+        // A title in capitals (the cover of the test scan).
+        assert!(!crate::looks_unread("THISSIN DOES THIS."));
+        assert!(!crate::looks_unread("NOTE"));
         assert!(!crate::looks_unread(""));
     }
 

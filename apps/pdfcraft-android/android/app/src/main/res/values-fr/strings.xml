@@ -375,8 +375,6 @@
     <string name="root_licence_dancing_script">Police Dancing Script (signatures saisies)</string>
     <string name="root_licence_foxit">Polices Foxit (pour les PDF qui n\'intègrent pas leurs polices standard)</string>
     <string name="root_licence_cmaps">Ressources CMap d\'Adobe (pour lire les PDF en chinois, japonais et coréen)</string>
-    <string name="root_licence_ocrs">Modèles de reconnaissance de texte (ocrs)</string>
-    <string name="root_licence_ocrs_terms">CC-BY-SA-4.0, Robert Knight ; entraînés sur HierText</string>
     <string name="root_licence_rust">hayro, lopdf, boa et les autres dépendances Rust du moteur</string>
     <string name="root_licence_rust_terms">MIT, Apache-2.0 et licences compatibles ; voir NOTICE dans le code source</string>
 

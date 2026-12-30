@@ -19,7 +19,7 @@ The store listing (title, descriptions, changelogs, icon, screenshots) is in
   folder's path (`env!("CARGO_MANIFEST_DIR")`), so where it was built leaves no trace.
 - **No AGP extras that differ**: no VCS info and no dependency metadata block in the APK
   (F-Droid's checker rejects the latter), and no baseline profile.
-- **The text-recognition models are in the repository** (`assets/models/`, CC-BY-SA-4.0, with
+- **The text-recognition models are in the repository** (`assets/models/`, Apache-2.0, with
   their licence and attribution), so the build downloads nothing but source.
   `apps/pdfcraft-android/fetch-models.sh` fetches them again and checks their SHA-256.
 - **One APK, for 64-bit ARM**, with version code (version code × 10) + 2. F-Droid builds it with

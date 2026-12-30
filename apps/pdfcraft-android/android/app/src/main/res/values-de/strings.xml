@@ -375,8 +375,6 @@
     <string name="root_licence_dancing_script">Schriftart Dancing Script (getippte Unterschriften)</string>
     <string name="root_licence_foxit">Foxit-Schriftarten (für PDFs, die ihre Standardschriftarten nicht einbetten)</string>
     <string name="root_licence_cmaps">Adobe-CMap-Ressourcen (zum Lesen chinesischer, japanischer und koreanischer PDFs)</string>
-    <string name="root_licence_ocrs">Texterkennungsmodelle (ocrs)</string>
-    <string name="root_licence_ocrs_terms">CC-BY-SA-4.0, Robert Knight; trainiert mit HierText</string>
     <string name="root_licence_rust">hayro, lopdf, boa und weitere Rust-Abhängigkeiten der Engine</string>
     <string name="root_licence_rust_terms">MIT, Apache-2.0 und kompatible Lizenzen; siehe NOTICE im Quellcode</string>
 

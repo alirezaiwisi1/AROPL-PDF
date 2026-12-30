@@ -53,10 +53,11 @@ class Engine private constructor(val session: MobileSession) {
      */
     fun prepareOcrModels(context: android.content.Context): Boolean {
         val names = runCatching { context.assets.list("models")?.toList() }.getOrNull().orEmpty()
-        if (names.none { it.endsWith(".rten") }) return false
+        if ("ppocrv6-small-det.onnx" !in names) return false
         val dir = java.io.File(context.filesDir, "models").apply { mkdirs() }
         // A model an earlier version shipped and this one replaced (the PaddleOCR Arabic reader
-        // before Ketab OCR) would only take space: whatever the assets no longer hold goes.
+        // before Ketab OCR, the ocrs Latin pair before PP-OCRv6) would only take space: whatever
+        // the assets no longer hold goes.
         dir.listFiles { f -> f.isFile && f.name !in names && !f.name.endsWith(".part") }?.forEach { it.delete() }
         for (name in names) {
             val target = java.io.File(dir, name)

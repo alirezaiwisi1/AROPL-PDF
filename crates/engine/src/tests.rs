@@ -5186,7 +5186,7 @@ fn recognize_text_reads_the_euro_sign() {
     let id = s.open("scan.pdf", None, scan, None).unwrap();
     s.recognize_text(id, &[], ocr::OcrSettings::default()).unwrap();
     let text = page_texts(&s, id)[0].clone();
-    // The model was trained with € where the ocrs crate's alphabet has a second E.
+    // The euro sign reads as itself, not as a second E.
     assert!(text.contains("€250"), "{text}");
 }
 

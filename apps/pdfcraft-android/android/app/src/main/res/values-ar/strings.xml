@@ -287,8 +287,6 @@
     <string name="root_licence_dancing_script">خط Dancing Script (للتوقيعات المكتوبة)</string>
     <string name="root_licence_foxit">خطوط Foxit (لملفات PDF التي لا تضمّن الخطوط القياسية)</string>
     <string name="root_licence_cmaps">موارد Adobe CMap (لقراءة ملفات PDF الصينية واليابانية والكورية)</string>
-    <string name="root_licence_ocrs">نماذج التعرّف على النص (ocrs)</string>
-    <string name="root_licence_ocrs_terms">CC-BY-SA-4.0، Robert Knight؛ دُرّبت على HierText</string>
     <string name="root_licence_rust">hayro وlopdf وboa ومكتبات Rust الأخرى للمحرك</string>
     <string name="root_licence_rust_terms">MIT وApache-2.0 وتراخيص متوافقة؛ راجع ملف NOTICE في المصدر</string>
     <string name="ui_close_sheet">إغلاق اللوحة</string>

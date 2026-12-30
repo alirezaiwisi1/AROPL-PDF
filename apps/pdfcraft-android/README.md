@@ -37,7 +37,7 @@ You need:
 - [cargo-ndk](https://github.com/bbqsrc/cargo-ndk): `cargo install cargo-ndk`
 - the Android SDK with NDK 29.0.14206865 (Android Studio → SDK Manager → SDK Tools → NDK)
 - JDK 17 or newer (Android Studio's bundled one is fine)
-- the text-recognition models (12 MB, CC-BY-SA-4.0) are committed in `assets/models/`, so the
+- the text-recognition models (PP-OCRv6 small, 31 MB, Apache-2.0, beside the Persian ones) are committed in `assets/models/`, so the
   build downloads nothing; `./fetch-models.sh` from this folder fetches them again (`cargo xtask
   models` in the full PdfCraft workspace). Without them the app builds and Recognize text says it
   isn't installed
@@ -94,7 +94,7 @@ only what changed. Gradle finds `cargo` in `~/.cargo/bin` (or `$CARGO`).
 - [JNA](https://github.com/java-native-access/jna) (Apache-2.0, dual-licensed with LGPL-2.1): how the
   Kotlin bindings call the library. The app uses it under Apache-2.0.
 - AndroidX, Jetpack Compose, ExifInterface and kotlinx.coroutines (Apache-2.0).
-- Lucide icons (ISC), Inter (OFL-1.1) and the ocrs text-recognition models (CC-BY-SA-4.0), all
+- Lucide icons (ISC), Inter (OFL-1.1) and the PP-OCRv6 text-recognition models (Apache-2.0), all
   listed in `ATTRIBUTION.toml`; the app's About ▸ Open-source licences shows them.
 - The launcher icon is DocCraft's own (`res/mipmap-*`: legacy, round and adaptive; source `assets/app-icon/doccraft-512.png`).
 

@@ -1,12 +1,13 @@
 //! pdfcraft-ocr — Scan & OCR ▸ Recognize text (L4).
 //!
-//! Recognition runs the ocrs engine (MIT/Apache-2.0) with its pre-trained models (CC-BY-SA-4.0,
-//! fetched by `cargo xtask models`; see ATTRIBUTION.toml). The caller renders a page to pixels;
+//! Recognition runs PaddleOCR's PP-OCRv6 small detection and recognition models (Apache-2.0; see
+//! ATTRIBUTION.toml) in rten ([`latin`]). The caller renders a page to pixels;
 //! [`Ocr::recognize`] finds the words in them, and [`text_layer`] turns words placed in user space
 //! into page content: invisible text (rendering mode 3) over each word, so the page becomes a
 //! searchable image (Acrobat's "Searchable Image (Exact)": the image is left untouched).
 //!
-//! The models read the Latin alphabet (English and other languages written without accents).
+//! The models read Latin script; Persian (Arabic script) lines are read by Ketab OCR's model
+//! ([`arabic`]).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -18,16 +19,14 @@ pub use pdfcraft_fonts::helvetica_width;
 /// read.
 pub mod arabic;
 
+/// Latin recognition with the PP-OCRv6 small models.
+pub mod latin;
+
 /// The model files, as named in ATTRIBUTION.toml.
-pub const DETECTION_MODEL: &str = "text-detection.onnx";
-pub const RECOGNITION_MODEL: &str = "text-recognition.onnx";
+pub const DETECTION_MODEL: &str = latin::DET_MODEL;
+pub const RECOGNITION_MODEL: &str = latin::REC_MODEL;
 
-/// The recognition model's alphabet, as it was trained (ocrs-models' `DEFAULT_ALPHABET`): its
-/// output classes follow this order. The ocrs crate's own copy has an `E` where the training had
-/// `€`, which made a scanned "€250" read as "E250".
-pub const ALPHABET: &str = " 0123456789!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~€ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-/// The languages the models read (ISO 639-1); all use the Latin alphabet without accents.
+/// The languages the models read (ISO 639-1).
 pub const LANGUAGES: &[(&str, &str)] = &[("en", "English")];
 
 #[derive(Debug, thiserror::Error)]
@@ -52,13 +51,11 @@ pub struct Models {
 }
 
 impl Models {
-    /// A complete model pair in `dir`, preferring current ONNX files over legacy RTEN files.
-    /// An incomplete update never mixes formats or hides an intact legacy pair.
+    /// The model pair in `dir`, when both files are there. (The ocrs models earlier releases
+    /// shipped, `text-detection.*` and `text-recognition.*`, are not read any more.)
     pub fn in_dir(dir: &Path) -> Option<Models> {
-        [(DETECTION_MODEL, RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")].into_iter().find_map(|(detection, recognition)| {
-            let m = Models { detection: dir.join(detection), recognition: dir.join(recognition) };
-            (m.detection.is_file() && m.recognition.is_file()).then_some(m)
-        })
+        let m = Models { detection: dir.join(DETECTION_MODEL), recognition: dir.join(RECOGNITION_MODEL) };
+        (m.detection.is_file() && m.recognition.is_file()).then_some(m)
     }
 
     /// Look for the models: `$PDFCRAFT_MODELS`, then where the release packages install them
@@ -115,20 +112,14 @@ impl Line {
 
 /// A loaded recogniser. Loading takes a moment; keep one and reuse it.
 pub struct Ocr {
-    engine: ocrs::OcrEngine,
+    latin: latin::Recognizer,
 }
 
 impl Ocr {
     pub fn load(models: &Models) -> Result<Ocr, OcrError> {
-        let load = |p: &Path| rten::Model::load_file(p).map_err(|e| OcrError::Load(p.display().to_string(), e.to_string()));
-        let params = ocrs::OcrEngineParams {
-            detection_model: Some(load(&models.detection)?),
-            recognition_model: Some(load(&models.recognition)?),
-            alphabet: Some(ALPHABET.into()),
-            ..Default::default()
-        };
-        let engine = ocrs::OcrEngine::new(params).map_err(|e| OcrError::Load("ocr engine".into(), e.to_string()))?;
-        Ok(Ocr { engine })
+        let latin =
+            latin::Recognizer::load(&models.detection, &models.recognition).map_err(|e| OcrError::Load(models.detection.display().to_string(), e))?;
+        Ok(Ocr { latin })
     }
 
     /// Load the models found by [`Models::find`].
@@ -152,30 +143,26 @@ impl Ocr {
         if width == 0 || height == 0 || pixels.is_empty() {
             return Err(OcrError::EmptyImage);
         }
-        // ocrs wants 1 or 3 channels.
-        let rgb: std::borrow::Cow<[u8]> = if pixels.len() == (width * height * 4) as usize {
+        // RGB for the models (grey is spread to three channels).
+        let n = width as usize * height as usize;
+        let rgb: std::borrow::Cow<[u8]> = if pixels.len() == n * 4 {
             pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<u8>>().into()
+        } else if pixels.len() == n {
+            pixels.iter().flat_map(|&g| [g, g, g]).collect::<Vec<u8>>().into()
         } else {
             pixels.into()
         };
-        let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
-        let source = ocrs::ImageSource::from_bytes(&rgb, (width, height)).map_err(|e| err(&e))?;
-        let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
-        let found = self.engine.detect_words(&input).map_err(|e| err(&e))?;
-        let lines = self.engine.find_text_lines(&input, &found);
-        let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
-        use ocrs::TextItem;
-        let latin: Vec<Line> = read
+        let latin: Vec<Line> = self
+            .latin
+            .read_page(&rgb, width, height)
+            .map_err(OcrError::Recognize)?
             .into_iter()
-            .flatten()
             .map(|line| Line {
                 words: line
-                    .words()
-                    .map(|w| {
-                        let r = w.bounding_rect();
-                        Word { text: w.to_string(), rect: [r.left() as f32, r.top() as f32, r.right() as f32, r.bottom() as f32] }
-                    })
+                    .words
+                    .into_iter()
                     .filter(|w| !w.text.trim().is_empty() && has_ink(&rgb, width, height, w.rect))
+                    .map(|w| Word { rect: fit_to_ink(&rgb, width, height, w.rect), ..w })
                     .collect(),
             })
             .filter(|l| !l.words.is_empty())
@@ -238,6 +225,52 @@ fn combine(latin: Vec<Line>, arabic: Vec<crate::arabic::ReadLine>) -> Vec<Line> 
     out
 }
 
+/// `rect` drawn in to the ink of the line it holds. The Latin detector's boxes are grown well
+/// past the letters on every side (PaddleOCR's unclip: about 0.7 of the line's height above and
+/// below), which put the invisible text, its selection and a label's box half a line too high
+/// and too low: a form's small label then reached into the box below it, which no longer
+/// counted as empty. The rows kept are the run of ink rows at (or nearest to) the box's middle,
+/// with gaps of a few rows bridged so an `i`'s dot stays with its line while the next line, past
+/// a wider gap, is left out; then the columns with ink in those rows. On dark ground (light
+/// letters) every row is ink and the box stays as it was.
+fn fit_to_ink(rgb: &[u8], width: u32, height: u32, rect: [f32; 4]) -> [f32; 4] {
+    let (w, h) = (width as usize, height as usize);
+    if rgb.len() < w * h * 3 {
+        return rect;
+    }
+    let clamp = |v: f32, max: usize| (v.max(0.0) as usize).min(max);
+    let (x0, y0, x1, y1) = (clamp(rect[0], w), clamp(rect[1], h), clamp(rect[2].ceil(), w), clamp(rect[3].ceil(), h));
+    if x1 <= x0 || y1 <= y0 {
+        return rect;
+    }
+    let ink = |x: usize, y: usize| {
+        let i = (y * w + x) * 3;
+        crate::arabic::is_ink(rgb[i], rgb[i + 1], rgb[i + 2])
+    };
+    let rows: Vec<bool> = (y0..y1).map(|y| (x0..x1).any(|x| ink(x, y))).collect();
+    let mid = (y1 - y0) / 2;
+    // The ink row nearest the middle.
+    let Some(seed) = (0..rows.len()).filter(|&r| rows[r]).min_by_key(|&r| r.abs_diff(mid)) else { return rect };
+    // Grow while the gaps stay small next to the run found so far.
+    let (mut top, mut bottom) = (seed, seed);
+    loop {
+        let gap = ((bottom - top + 1) / 5).max(2);
+        let up = (1..=gap).find(|&d| top >= d && rows[top - d]).map(|d| top - d);
+        let down = (1..=gap).find(|&d| bottom + d < rows.len() && rows[bottom + d]).map(|d| bottom + d);
+        if up.is_none() && down.is_none() {
+            break;
+        }
+        top = up.unwrap_or(top);
+        bottom = down.unwrap_or(bottom);
+    }
+    let (ty0, ty1) = (y0 + top, y0 + bottom + 1);
+    let cols: Vec<usize> = (x0..x1).filter(|&x| (ty0..ty1).any(|y| ink(x, y))).collect();
+    let (Some(&cx0), Some(&cx1)) = (cols.first(), cols.last()) else { return rect };
+    // A pixel of room, as the Persian line boxes have (see `arabic::line_boxes`).
+    let pad = 1;
+    [cx0.saturating_sub(pad) as f32, ty0.saturating_sub(pad) as f32, (cx1 + 1 + pad).min(w) as f32, (ty1 + pad).min(h) as f32]
+}
+
 /// Whether any pixel inside `rect` of an RGB image is ink ([`arabic::is_ink`]). The Latin models
 /// read the strokes of a light grey watermark as letters (`C`, `O`, `B N` across a Persian page);
 /// a word with no ink in its box is one of those.
@@ -262,8 +295,8 @@ fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
 }
 
 /// Whether a Latin model's reading of a line looks like the rubbish it produces on Arabic script:
-/// short or wordless, with no vowel and no lowercase run of three letters, so `to a ` and `u u`
-/// qualify while `Annual report` and `2019` do not.
+/// short or wordless, with no vowel and no word of three letters (lowercase, or all capitals), so
+/// `to a ` and `u u` qualify while `Annual report`, `DOES THIS` and `2019` do not.
 pub fn looks_unread(text: &str) -> bool {
     let letters: Vec<char> = text.chars().filter(|c| c.is_ascii_alphabetic()).collect();
     if letters.is_empty() {
@@ -272,7 +305,14 @@ pub fn looks_unread(text: &str) -> bool {
     // A reading has a vowel and a word of at least three letters; the rubbish the Latin models
     // make of Arabic script is vowel-less or wordless ("to a ", "u u", "|").
     let vowels = letters.iter().filter(|c| matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y')).count();
-    let longest = text.split(|c: char| !c.is_ascii_alphabetic()).map(|w| w.chars().filter(|c| c.is_ascii_lowercase()).count()).max().unwrap_or(0);
+    // A word in capitals counts whole: a title (`DOES THIS`) is a reading too.
+    let longest = text
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .map(
+            |w| if w.len() > 1 && w.chars().all(|c| c.is_ascii_uppercase()) { w.len() } else { w.chars().filter(|c| c.is_ascii_lowercase()).count() },
+        )
+        .max()
+        .unwrap_or(0);
     vowels == 0 || longest < 3
 }
 
@@ -642,14 +682,6 @@ mod tests {
         assert_eq!(w.up, [0.0, 20.0]);
     }
 
-    /// The text layer is Helvetica in WinAnsiEncoding: every character the model can recognise
-    /// must be one it can hold, or recognised text would be saved as `?`. A model with a wider
-    /// alphabet (Chinese, for example) needs a text layer in another font first.
-    #[test]
-    fn the_model_alphabet_fits_the_text_layer_font() {
-        assert_eq!(pdfcraft_fonts::first_undrawable(ALPHABET), None);
-    }
-
     #[test]
     fn persian_words_are_written_in_the_arabic_font_and_never_as_question_marks() {
         let arabic = PlacedWord { text: "سلام".into(), origin: [10.0, 20.0], across: [30.0, 0.0], up: [0.0, 9.3] };
@@ -758,61 +790,28 @@ mod tests {
         assert_eq!(w.up, [-10.0, 0.0]);
     }
 
-    /// The current ONNX pair wins when an installation also retains both legacy models.
+    /// Both files of the pair are needed.
     #[test]
-    fn model_discovery_prefers_the_complete_onnx_pair() {
-        let dir = tempfile::tempdir().unwrap();
-        for file in ["text-detection.onnx", "text-recognition.onnx"] {
-            std::fs::write(dir.path().join(file), b"model").unwrap();
-        }
-        let expected = Some(Models { detection: dir.path().join("text-detection.onnx"), recognition: dir.path().join("text-recognition.onnx") });
-        assert_eq!(Models::in_dir(dir.path()), expected, "a complete ONNX pair is sufficient");
-        for file in ["text-detection.rten", "text-recognition.rten"] {
-            std::fs::write(dir.path().join(file), b"model").unwrap();
-        }
-        assert_eq!(Models::in_dir(dir.path()), expected, "the complete ONNX pair takes precedence over legacy models");
-    }
-
-    /// An interrupted ONNX update still permits an intact legacy pair in the same directory.
-    #[test]
-    fn model_discovery_falls_back_to_legacy_when_the_onnx_pair_is_incomplete() {
-        for current in ["text-detection.onnx", "text-recognition.onnx"] {
-            let dir = tempfile::tempdir().unwrap();
-            for file in [current, "text-detection.rten", "text-recognition.rten"] {
-                std::fs::write(dir.path().join(file), b"model").unwrap();
-            }
-            assert_eq!(
-                Models::in_dir(dir.path()),
-                Some(Models { detection: dir.path().join("text-detection.rten"), recognition: dir.path().join("text-recognition.rten") }),
-                "{current} alone must not hide a complete legacy pair"
-            );
-        }
-    }
-
-    /// Detection and recognition must come from one complete format pair, never a mixed update.
-    #[test]
-    fn model_discovery_refuses_mixed_format_pairs() {
-        for pair in [["text-detection.onnx", "text-recognition.rten"], ["text-detection.rten", "text-recognition.onnx"]] {
-            let dir = tempfile::tempdir().unwrap();
-            for file in pair {
-                std::fs::write(dir.path().join(file), b"model").unwrap();
-            }
-            assert_eq!(Models::in_dir(dir.path()), None, "{pair:?} is not a complete model pair");
-        }
-    }
-
-    /// Existing source builds and PDFCRAFT_MODELS overrides retain their complete RTEN pair.
-    #[test]
-    fn model_discovery_keeps_legacy_only_installations() {
+    fn model_discovery_needs_both_models() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(Models::in_dir(dir.path()), None);
-        std::fs::write(dir.path().join("text-detection.rten"), b"model").unwrap();
-        assert_eq!(Models::in_dir(dir.path()), None, "one legacy model is incomplete");
-        std::fs::write(dir.path().join("text-recognition.rten"), b"model").unwrap();
+        std::fs::write(dir.path().join(DETECTION_MODEL), b"model").unwrap();
+        assert_eq!(Models::in_dir(dir.path()), None, "the detection model alone is incomplete");
+        std::fs::write(dir.path().join(RECOGNITION_MODEL), b"model").unwrap();
         assert_eq!(
             Models::in_dir(dir.path()),
-            Some(Models { detection: dir.path().join("text-detection.rten"), recognition: dir.path().join("text-recognition.rten") })
+            Some(Models { detection: dir.path().join(DETECTION_MODEL), recognition: dir.path().join(RECOGNITION_MODEL) })
         );
+    }
+
+    /// The ocrs pair earlier releases shipped (either format) is not taken for the PP-OCRv6 one.
+    #[test]
+    fn model_discovery_ignores_the_ocrs_models() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["text-detection.rten", "text-recognition.rten", "text-detection.onnx", "text-recognition.onnx"] {
+            std::fs::write(dir.path().join(file), b"model").unwrap();
+        }
+        assert_eq!(Models::in_dir(dir.path()), None, "the ocrs models earlier releases shipped are not read");
     }
 
     /// #103: every release package's layout puts the models where the installed app looks.
@@ -847,15 +846,6 @@ mod tests {
 
     /// The message tells end users what to do; release builds have no cargo.
     #[test]
-    fn the_alphabet_is_the_trained_one() {
-        let chars: Vec<char> = ALPHABET.chars().collect();
-        assert_eq!(chars.len(), 96);
-        // The euro sign follows the ASCII punctuation (class 44; 0 is the CTC blank), not a second E.
-        assert_eq!(chars.iter().position(|&c| c == '€'), Some(43));
-        assert_eq!(chars.iter().filter(|&&c| c == 'E').count(), 1);
-    }
-
-    #[test]
     fn missing_models_message_is_for_end_users() {
         let message = OcrError::NoModels.to_string();
         assert!(!message.contains("cargo") && message.contains("PDFCRAFT_MODELS"), "{message}");
@@ -872,9 +862,14 @@ mod tests {
         let (w, h, px) = test_image::hello();
         let lines = ocr.recognize(&px, w, h).unwrap();
         let text: Vec<String> = lines.iter().map(Line::text).collect();
-        assert!(text.iter().any(|t| t.contains("HELL") && t.contains("WOR")), "{text:?}");
+        // The words stand a whole letter cell apart, so the detector may give each its own line;
+        // either way both are read, in order.
+        let all = text.join(" ");
+        assert!(all.find("HELL").zip(all.find("WOR")).is_some_and(|(a, b)| a < b), "{text:?}");
         let word = lines.iter().flat_map(|l| &l.words).find(|w| w.text.contains("HELL")).unwrap();
         assert!(word.rect[0] >= 10.0 && word.rect[0] < 60.0, "{word:?}");
+        // The box is drawn in to the letters (40 to 68 pixels down), not the detector's grown box.
+        assert!((36.0..=42.0).contains(&word.rect[1]) && (66.0..=72.0).contains(&word.rect[3]), "{word:?}");
     }
 
     mod test_image {

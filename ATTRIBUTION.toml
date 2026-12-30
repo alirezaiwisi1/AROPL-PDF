@@ -2343,6 +2343,28 @@ usage = "UI font, embedded in the app; demo PDF labels"
 sha256 = "78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3"
 
 [[asset]]
+path = "assets/models/ppocrv6-small-det.onnx"
+title = "PaddleOCR PP-OCRv6 small text detection model"
+author = "PaddlePaddle Authors (PaddleOCR)"
+source = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx (revision 28fe5895c24fd108c19eb3e8479f4ab385fbfc62, inference.onnx)"
+licence = "Apache-2.0"
+licence_file = "assets/models/ppocrv6-small.LICENCE.txt"
+kind = "model"
+usage = "Scan & OCR: finds the lines of Latin text on page images, run in the engine (rten); the differentiable-binarisation post-processing is PdfCraft's own Rust following PaddleOCR (Apache-2.0)"
+sha256 = "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e"
+
+[[asset]]
+path = "assets/models/ppocrv6-small-rec.onnx"
+title = "PaddleOCR PP-OCRv6 small text recognition model"
+author = "PaddlePaddle Authors (PaddleOCR)"
+source = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx (revision b8f84f0b80c529de40b4fbb3544b84fa7233a513, inference.onnx; the character list from its inference.yml, in crates/ocr/src/ppocrv6_dict.txt)"
+licence = "Apache-2.0"
+licence_file = "assets/models/ppocrv6-small.LICENCE.txt"
+kind = "model"
+usage = "Scan & OCR: reads the Latin lines it finds (CTC over its own character list, kept to what the text layer can write), run in the engine (rten)"
+sha256 = "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"
+
+[[asset]]
 path = "assets/models/ketab_v10.onnx"
 title = "Ketab OCR line reader v10"
 author = "Nima Akbarzadeh (iw4p)"
@@ -2350,7 +2372,7 @@ source = "https://huggingface.co/iw4p/ketab-ocr (models/v10.onnx; the alphabet f
 licence = "Apache-2.0"
 licence_file = "assets/models/ketab_v10.LICENCE.txt"
 kind = "model"
-usage = "Reads printed Persian (Arabic script) on scanned pages, run in the engine (rten) on the lines found by the ink on the page; the bundled ocrs models read Latin script only. The line preparation and the visual-to-reading-order step (the `_islands` candidate of its bidi.py) are PdfCraft's own Rust following the ketab-ocr package (Apache-2.0)"
+usage = "Reads printed Persian (Arabic script) on scanned pages, run in the engine (rten) on the lines found by the ink on the page; the bundled Latin models (PP-OCRv6) read Latin script only. The line preparation and the visual-to-reading-order step (the `_islands` candidate of its bidi.py) are PdfCraft's own Rust following the ketab-ocr package (Apache-2.0)"
 sha256 = "98208e30cc78d10baa4db833f6152904b70ff36d9690fb96dc310ae23e15d144"
 
 [[asset]]
@@ -2361,7 +2383,7 @@ source = "https://github.com/tesseract-ocr/tessdata_fast (fas.traineddata)"
 licence = "Apache-2.0"
 licence_file = "assets/models/fas.traineddata.LICENCE.txt"
 kind = "model"
-usage = "Text recognition of Persian (and Arabic-script) scans on Android, run by Tesseract4Android (Apache-2.0): the bundled ocrs models read Latin script only, so a Persian scan had no text to search, select or read aloud"
+usage = "Text recognition of Persian (and Arabic-script) scans on Android, run by Tesseract4Android (Apache-2.0): the bundled Latin models (PP-OCRv6) read Latin script only, so a Persian scan had no text to search, select or read aloud"
 sha256 = "db1c0a91208aff00d3cf1ed2c1d23f76419afd5f024688b4f71adc3f2ce4a505"
 
 [[asset]]
@@ -3480,32 +3502,6 @@ licence_file = "assets/app-icon/LICENSE.txt"
 kind = "image"
 usage = "1x + 2x HiDPI 16-colour palette TIFF copied into the macOS DMG by packaging/macos/package.sh; includes the app icon and the free LittleCMS built-in sRGB profile"
 sha256 = "bedf1b23707b9e34157440e83f65464ff314fa9f6b1d39c7a8930d1645c2f8be"
-
-[[fetched]]
-file = "text-detection.onnx"
-url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-detection.onnx"
-title = "Ocrs text detection model"
-author = "Robert Knight (ocrs-models; trained on HierText, CC-BY-SA-4.0)"
-source = "https://github.com/robertknight/ocrs/blob/0c826441362a701c55560fefc17bf356b6d1037e/ocrs/examples/download-models.sh (author-published ONNX models; model card: https://huggingface.co/robertknight/ocrs/blob/df0edd170279ab971b53e094c627255a87e1a503/README.md, cc-by-sa-4.0)"
-licence = "CC-BY-SA-4.0"
-licence_url = "https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt"
-licence_sha256 = "28a9529c7d0bb4dc51f4bf5c116a3d16ef247a052f7591466768ddf563fd1cf5"
-kind = "model"
-usage = "Scan & OCR: finds words on page images (cargo xtask models)"
-sha256 = "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe"
-
-[[fetched]]
-file = "text-recognition.onnx"
-url = "https://ocrs-models.s3-accelerate.amazonaws.com/text-recognition.onnx"
-title = "Ocrs text recognition model"
-author = "Robert Knight (ocrs-models; trained on HierText, CC-BY-SA-4.0)"
-source = "https://github.com/robertknight/ocrs/blob/0c826441362a701c55560fefc17bf356b6d1037e/ocrs/examples/download-models.sh (author-published ONNX models; model card: https://huggingface.co/robertknight/ocrs/blob/df0edd170279ab971b53e094c627255a87e1a503/README.md, cc-by-sa-4.0)"
-licence = "CC-BY-SA-4.0"
-licence_url = "https://creativecommons.org/licenses/by-sa/4.0/legalcode.txt"
-licence_sha256 = "28a9529c7d0bb4dc51f4bf5c116a3d16ef247a052f7591466768ddf563fd1cf5"
-kind = "model"
-usage = "Scan & OCR: reads the words it finds (cargo xtask models)"
-sha256 = "86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5"
 
 [[build_input]]
 name = "craft-i18n"

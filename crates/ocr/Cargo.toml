@@ -1,6 +1,6 @@
 [package]
 name = "pdfcraft-ocr"
-description = "Scan & OCR: recognise text in page images (ocrs) and write it as an invisible, searchable text layer"
+description = "Scan & OCR: recognise text in page images (PP-OCRv6 and Ketab OCR models in rten) and write it as an invisible, searchable text layer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,8 +17,7 @@ pdfcraft-cos = { workspace = true }
 rten-tensor = "0.28.0"
 # Unicode bidi classes for turning the reader's visual-order text into reading order
 unicode-bidi = "0.3"
-ocrs = { version = "0.14.0", default-features = false, features = ["rten"] }
-rten = { version = "0.28.0", default-features = false, features = ["onnx_format", "rten_format"] }
+rten = { version = "0.28.0", default-features = false, features = ["onnx_format"] }
 thiserror.workspace = true
 
 [dev-dependencies]
