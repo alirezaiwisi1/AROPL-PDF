@@ -86,6 +86,46 @@ impl Automation {
         Ok(json!({ "words": found.iter().map(|p| p.words.len()).sum::<usize>(), "pages": list }))
     }
 
+    /// Add words recognised by a reader other than the bundled one (the phone's Persian text
+    /// recognition), already placed in page view space, as an invisible text layer. The reader
+    /// passes each word's box as `[x0, y0, x1, y1]` in points from the page's top-left corner.
+    pub(crate) fn ocr_add_words(&mut self, a: &Args) -> Result<Value> {
+        use pdfcraft_engine::ocr::PlacedWord;
+        let page = self.page(a)?;
+        let raw = a.get("words").and_then(Value::as_array).ok_or_else(|| Args::missing("words"))?;
+        let doc = self.doc(a)?;
+        let info = doc.info.pages.get(page).ok_or_else(|| ToolError::InvalidArgs(format!("page {} is out of range", page + 1)))?.clone();
+        let mut words = Vec::with_capacity(raw.len());
+        for w in raw {
+            let Some(o) = w.as_object() else { continue };
+            let text = o.get("text").and_then(Value::as_str).unwrap_or_default();
+            let Some(rect) = o.get("rect").and_then(Value::as_array).filter(|r| r.len() == 4) else { continue };
+            let Some(nums) = rect.iter().map(|v| v.as_f64().map(|f| f as f32)).collect::<Option<Vec<f32>>>() else { continue };
+            if text.trim().is_empty() || nums.iter().any(|v| !v.is_finite()) {
+                continue;
+            }
+            let (l, t, r, b) = (nums[0], nums[1], nums[2], nums[3]);
+            // View space (points, y down) → user space; the box's bottom-left corner is where the
+            // baseline starts, and its top edge is the way lines go up the page.
+            let o = info.view_to_user(l, b);
+            let br = info.view_to_user(r, b);
+            let tl = info.view_to_user(l, t);
+            words.push(PlacedWord {
+                text: text.to_string(),
+                origin: [f64::from(o[0]), f64::from(o[1])],
+                across: [f64::from(br[0] - o[0]), f64::from(br[1] - o[1])],
+                up: [f64::from(tl[0] - o[0]), f64::from(tl[1] - o[1])],
+            });
+        }
+        if words.is_empty() {
+            return Ok(json!({ "words": 0 }));
+        }
+        let id = doc.id;
+        let n = words.len();
+        self.session.apply_ocr(id, &[pdfcraft_engine::ocr::OcrPage { page, words, already_on_page: 0, skipped: None }]).map_err(failed)?;
+        Ok(json!({ "words": n }))
+    }
+
     /// Whether text recognition's models are installed, the directories searched for them (in
     /// order), and the languages it reads, each as a code and a name.
     pub(crate) fn ocr_status(&self) -> Result<Value> {

@@ -4,6 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -75,6 +81,7 @@ import io.github.artcraftandroid.pdfcraft.text
 import io.github.artcraftandroid.pdfcraft.ui.LucideIcons
 import io.github.artcraftandroid.pdfcraft.ui.OpenDocument
 import io.github.artcraftandroid.pdfcraft.ui.PdfSheet
+import io.github.artcraftandroid.pdfcraft.ui.PdfMotion
 import io.github.artcraftandroid.pdfcraft.ui.pdfColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -121,8 +128,43 @@ class ReadAloud(
     var language by mutableStateOf<Locale>(Locale.getDefault())
         private set
 
-    /** The languages the phone's voice can read, by name. */
-    fun languages(): List<Locale> = runCatching { tts.availableLanguages.orEmpty().sortedBy { it.getDisplayName(Locale.getDefault()) } }.getOrDefault(emptyList())
+    /** The speech engine the voice reads on, by package name (null: the phone's default). */
+    var ttsEngine by mutableStateOf(prefs(context).getString("engine", null))
+        private set
+
+    /** Bumped whenever the voice's language and engine lists change (a swap, or the engine
+     *  coming ready), so the sheet re-reads them. */
+    var enginesStamp by mutableIntStateOf(0)
+        private set
+
+    /** The languages the voice can read, by name. */
+    fun languages(): List<Locale> = runCatching {
+        // the saved and the phone's languages are offered too: an engine can support a language
+        // (LANG_AVAILABLE) without reporting a voice for its country, which Android's list leaves out
+        val saved = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) }
+        offeredLanguages(tts.availableLanguages.orEmpty().toList(), listOfNotNull(saved, Locale.getDefault())) { tts.isLanguageAvailable(it) }
+            .sortedBy { it.getDisplayName(Locale.getDefault()) }
+    }.getOrDefault(emptyList())
+
+    /** The speech engines the phone can read out with, by name. */
+    fun engines(): List<TextToSpeech.EngineInfo> = runCatching { tts.engines.orEmpty().sortedBy { it.label.lowercase(Locale.getDefault()) } }.getOrDefault(emptyList())
+
+    /** The speech engine the voice reads on (null: the phone's default), for a row's check mark. */
+    fun engineInUse(): String? = ttsEngine ?: tts.defaultEngine
+
+    /** Read on engine [name] from now on (remembered), going on from where the voice is. */
+    fun chooseEngine(name: String?) {
+        if (name == engineInUse()) return
+        val resume = playing
+        val old = tts
+        playing = false
+        prefs(prefsCtx).edit().putString("engine", name).apply()
+        ttsEngine = name
+        enginesStamp++
+        tts = makeVoice(resume)
+        old.stop()
+        old.shutdown()
+    }
 
     /** Read in [locale] from now on (remembered), going on from where the voice is. */
     fun chooseLanguage(locale: Locale) {
@@ -146,34 +188,18 @@ class ReadAloud(
     private var base = 0
     private var ready = false
 
-    private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
-        scope.launch {
-            if (status != TextToSpeech.SUCCESS) {
-                problem = text(R.string.read_aloud_no_voice)
-                return@launch
-            }
-            ready = true
-            // the language chosen before (Voice), else the phone's
-            tts.language = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) } ?: Locale.getDefault()
-            language = tts.language ?: Locale.getDefault()
-            tts.setSpeechRate(speed)
-            loadPage(page)
-            placeStart()
-            play()
-        }
-    }
+    /** The voice's generation: one per [makeVoice], so a voice swapped out before its engine
+     *  finished connecting never reports itself ready over the new one. */
+    private var voiceGen = 0
 
-    /** The document's words (CJK characters count one each), once counted; 250 a page until then. */
-    private var totalWords by mutableIntStateOf(0)
+    private var tts: TextToSpeech = makeVoice(true)
 
-    init {
-        // count the words of every page for the time estimate, as the reference does
-        scope.launch {
-            totalWords = withContext(Dispatchers.Default) {
-                (0 until doc.pageCount).sumOf { p -> countWords(runCatching { engine.session.pagePlainText(doc.id, p.toUInt()) }.getOrDefault("")) }
-            }
-        }
-        tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+    /** A voice on [ttsEngine] (null: the phone's default engine), starting the reading when [start],
+     *  or resuming it if it was going, once the engine is ready. */
+    private fun makeVoice(start: Boolean): TextToSpeech {
+        val gen = ++voiceGen
+        val voice = TextToSpeech(prefsCtx, { status -> onVoiceReady(gen, start, status) }, ttsEngine)
+        voice.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
 
             @Deprecated("Deprecated in Java")
@@ -196,6 +222,47 @@ class ReadAloud(
                 }
             }
         })
+        return voice
+    }
+
+    /** The engine of the voice's [gen] generation came back: start or resume the reading. */
+    private fun onVoiceReady(gen: Int, start: Boolean, status: Int) {
+        scope.launch {
+            if (gen != voiceGen) return@launch // a newer voice has taken over
+            if (status != TextToSpeech.SUCCESS) {
+                problem = text(R.string.read_aloud_no_voice)
+                return@launch
+            }
+            ready = true
+            // The language chosen before (Voice), else the one the page is written in, else the
+            // phone's: a Persian scan read aloud in the phone's English voice is gibberish.
+            val chosen = prefs(prefsCtx).getString("lang", null)?.let { Locale.forLanguageTag(it) }
+            val pageText = withContext(Dispatchers.Default) {
+                runCatching { engine.session.pagePlainText(doc.id, page.toUInt()) }.getOrDefault("")
+            }
+            // A page in Arabic script reads in a Persian voice when the engine has one; that is
+            // the page's text speaking, not a choice, so nothing is remembered for other documents.
+            val scripted = readAloudLanguage(chosen, pageText) { tts.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
+            tts.language = scripted ?: chosen ?: Locale.getDefault()
+            language = tts.language ?: Locale.getDefault()
+            tts.setSpeechRate(speed)
+            enginesStamp++
+            loadPage(page)
+            placeStart()
+            if (start) play() else if (playing) speakCurrent()
+        }
+    }
+
+    /** The document's words (CJK characters count one each), once counted; 250 a page until then. */
+    private var totalWords by mutableIntStateOf(0)
+
+    init {
+        // count the words of every page for the time estimate, as the reference does
+        scope.launch {
+            totalWords = withContext(Dispatchers.Default) {
+                (0 until doc.pageCount).sumOf { p -> countWords(runCatching { engine.session.pagePlainText(doc.id, p.toUInt()) }.getOrDefault("")) }
+            }
+        }
     }
 
     private fun utteranceFor() = "p$page-$index-$base"
@@ -448,37 +515,52 @@ fun DrawScope.drawReadAloud(doc: OpenDocument, r: ReadAloud) {
  * seconds, and the speed.
  */
 @Composable
-fun BoxScope.ReadAloudBar(vm: io.github.artcraftandroid.pdfcraft.ui.AppViewModel, doc: OpenDocument, r: ReadAloud) {
+fun BoxScope.ReadAloudBar(
+    vm: io.github.artcraftandroid.pdfcraft.ui.AppViewModel,
+    doc: OpenDocument,
+    r: ReadAloud,
+    ctl: ViewerController,
+) {
     val c = pdfColors
     var speeds by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     val openPlayer = stringResource(R.string.read_aloud_open_player)
-    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(c.surface)) {
-        ProgressTrack(r.progress, Modifier.fillMaxWidth().height(6.dp))
-        Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.divider))
-        Row(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp).height(56.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).background(c.pageCard).clickable(role = Role.Button) { expanded = true }
-                    .semantics { contentDescription = openPlayer },
-                contentAlignment = Alignment.Center,
-            ) { Icon(LucideIcons.ChevronUp, null, tint = c.label, modifier = Modifier.size(24.dp)) }
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                SkipButton(back = true, size = 43.dp) { r.skip(false) }
-                PlayerButton(if (r.playing) LucideIcons.Pause else LucideIcons.Play, stringResource(if (r.playing) R.string.common_pause else if (r.finished) R.string.read_aloud_read_again else R.string.common_play), 43.dp) {
-                    if (r.playing) r.pause() else r.play()
+    // A tap on the page shows or hides the player, as it shows or hides the main bars: one tap to
+    // read without it in the way, another to bring it back. The reading itself is not touched.
+    AnimatedVisibility(
+        ctl.barsVisible,
+        modifier = Modifier.align(Alignment.BottomCenter),
+        enter = slideInVertically(tween(PdfMotion.BARS_MS)) { it } + fadeIn(tween(PdfMotion.BARS_MS)),
+        exit = slideOutVertically(tween(PdfMotion.BARS_MS)) { it } + fadeOut(tween(PdfMotion.BARS_MS)),
+    ) {
+        Column(Modifier.fillMaxWidth().background(c.surface)) {
+            ProgressTrack(r.progress, Modifier.fillMaxWidth().height(6.dp))
+            Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.divider))
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp).height(56.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).background(c.pageCard).clickable(role = Role.Button) { expanded = true }
+                        .semantics { contentDescription = openPlayer },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(LucideIcons.ChevronUp, null, tint = c.label, modifier = Modifier.size(24.dp)) }
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+                    SkipButton(back = true, size = 43.dp) { r.skip(false) }
+                    PlayerButton(if (r.playing) LucideIcons.Pause else LucideIcons.Play, stringResource(if (r.playing) R.string.common_pause else if (r.finished) R.string.read_aloud_read_again else R.string.common_play), 43.dp) {
+                        if (r.playing) r.pause() else r.play()
+                    }
+                    SkipButton(back = false, size = 43.dp) { r.skip(true) }
                 }
-                SkipButton(back = false, size = 43.dp) { r.skip(true) }
+                Box {
+                    Text(speedLabel(r.speed), color = c.label, fontSize = 15.sp, modifier = Modifier.clickable(role = Role.Button) { speeds = true }.padding(vertical = 10.dp, horizontal = 2.dp))
+                    if (speeds) SpeedPicker(r) { speeds = false }
+                }
             }
-            Box {
-                Text(speedLabel(r.speed), color = c.label, fontSize = 15.sp, modifier = Modifier.clickable(role = Role.Button) { speeds = true }.padding(vertical = 10.dp, horizontal = 2.dp))
-                if (speeds) SpeedPicker(r) { speeds = false }
-            }
-        }
-        if (r.problem != null) Text(r.problem.orEmpty(), color = c.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
-        Box(Modifier.fillMaxWidth().windowInsetsBottomHeight(androidx.compose.foundation.layout.WindowInsets.navigationBars).background(c.navBand))
+            if (r.problem != null) Text(r.problem.orEmpty(), color = c.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
+            Box(Modifier.fillMaxWidth().windowInsetsBottomHeight(androidx.compose.foundation.layout.WindowInsets.navigationBars).background(c.navBand))
+
+    }
     }
     if (expanded) ReadAloudFull(vm, doc, r) { expanded = false }
 }
@@ -618,11 +700,14 @@ private fun ReadAloudFull(vm: io.github.artcraftandroid.pdfcraft.ui.AppViewModel
     }
 }
 
-/** Choose the language to read in: the ones the phone's voice has, then its voice settings. */
+/** Choose the language to read in: the ones the voice has, then the engine behind it, then its
+ *  voice settings. */
 @Composable
 private fun LanguageSheet(r: ReadAloud, onVoiceSettings: () -> Unit, onDismiss: () -> Unit) {
     val c = pdfColors
-    val langs = remember { r.languages() }
+    val langs = remember(r.enginesStamp) { r.languages() }
+    val engines = remember(r.enginesStamp) { r.engines() }
+    val inUse = remember(r.enginesStamp) { r.engineInUse() }
     // opened at the language in use (a couple of rows above it showing)
     val current = remember(langs, r.language) { languageIndex(langs, r.language) }
     val list = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (current - 2).coerceAtLeast(0))
@@ -633,6 +718,13 @@ private fun LanguageSheet(r: ReadAloud, onVoiceSettings: () -> Unit, onDismiss: 
                 val l = langs[i]
                 io.github.artcraftandroid.pdfcraft.ui.SheetRow(null, l.getDisplayName(Locale.getDefault()), { r.chooseLanguage(l); onDismiss() }, checked = i == current)
             }
+        }
+        // the engine the languages come from: an engine that reports no voice for a language it
+        // reads (and the phone's default, which some settings won't change) is picked here
+        io.github.artcraftandroid.pdfcraft.ui.SheetDivider(vertical = 8.dp)
+        Text(stringResource(R.string.read_aloud_engine), color = c.textSecondary, fontSize = 13.sp, modifier = Modifier.padding(start = 20.dp, top = 4.dp))
+        engines.forEach { e ->
+            io.github.artcraftandroid.pdfcraft.ui.SheetRow(LucideIcons.Volume2, e.label, { r.chooseEngine(e.name) }, checked = e.name == inUse)
         }
         io.github.artcraftandroid.pdfcraft.ui.SheetRow(LucideIcons.Settings, stringResource(R.string.read_aloud_voice_settings), onVoiceSettings)
         Spacer(Modifier.height(8.dp))
@@ -649,6 +741,57 @@ internal fun languageIndex(langs: List<Locale>, current: Locale): Int {
     fun Locale.place() = runCatching { isO3Country }.getOrDefault(country).uppercase(Locale.ROOT)
     val exact = langs.indexOfFirst { it.lang() == current.lang() && it.place() == current.place() }
     return if (exact >= 0) exact else langs.indexOfFirst { it.lang() == current.lang() }
+}
+
+/**
+ * The languages to offer: [listed], the locales of the voices the engine reports, plus the
+ * [candidates] the engine says it can read ([probe] returns its LANG_* code; an engine can answer
+ * LANG_AVAILABLE for a language but never report a voice for its country, which Android's voice
+ * list then leaves out) without a duplicate language and country.
+ */
+internal fun offeredLanguages(listed: List<Locale>, candidates: List<Locale>, probe: (Locale) -> Int): List<Locale> {
+    val out = listed.toMutableList()
+    for (c in candidates) {
+        // TextToSpeech.LANG_AVAILABLE is 0; LANG_MISSING_DATA (-1) and LANG_NOT_SUPPORTED (-2) are below it
+        if (probe(c) >= 0 && out.none { it.language == c.language && it.country == c.country }) out.add(c)
+    }
+    return out
+}
+
+/**
+ * The language a page's text should be read in: the reader's chosen language when they picked
+ * one, else the script's own when the text is mostly Arabic script (Persian, `fa-IR` first, then
+ * plain Persian, then Arabic), else null (the phone's default).
+ *
+ * [probe] answers whether the engine can read a locale (TextToSpeech's `LANG_AVAILABLE` or
+ * better). A Persian scan read in an English voice is gibberish, so the script wins over the
+ * phone's language, but never over a language the reader chose.
+ */
+internal fun readAloudLanguage(chosen: Locale?, pageText: String, probe: (Locale) -> Boolean): Locale? {
+    if (chosen != null) return chosen
+    if (!isMostlyArabic(pageText)) return null
+    return listOf(Locale.forLanguageTag("fa-IR"), Locale.forLanguageTag("fa"), Locale.forLanguageTag("ar"))
+        .firstOrNull(probe)
+}
+
+/**
+ * Whether [text] is mostly Arabic script: of its letters, more are Arabic than anything else.
+ * Digits and punctuation say nothing about the script, so a Persian page with a year on it still
+ * counts as Persian.
+ */
+internal fun isMostlyArabic(text: String): Boolean {
+    var arabic = 0
+    var other = 0
+    for (c in text) {
+        if (!c.isLetter()) continue
+        val cp = c.code
+        if (cp in 0x0600..0x06FF || cp in 0x0750..0x077F || cp in 0x08A0..0x08FF || cp in 0xFB50..0xFDFF || cp in 0xFE70..0xFEFF) {
+            arabic++
+        } else {
+            other++
+        }
+    }
+    return arabic > 0 && arabic >= other
 }
 
 private fun readClock(ms: Long): String {

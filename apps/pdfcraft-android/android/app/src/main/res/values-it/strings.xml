@@ -485,6 +485,7 @@
     <string name="read_aloud_voice">Voce</string>
     <string name="read_aloud_choose_language">Scegli lingua</string>
     <string name="read_aloud_voice_settings">Impostazioni vocali</string>
+    <string name="read_aloud_engine">Motore di sintesi vocale</string>
 
     <!-- ================================================================ -->
     <!-- Commenti vocali -->

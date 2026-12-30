@@ -1,7 +1,8 @@
 //! Shaping an explicitly selected source/document face, with OpenType features and UAX #9.
 use harfrust::{BufferClusterLevel, Direction, ShapeOptions, ShaperData, UnicodeBuffer};
+use skrifa::instance::{LocationRef, Size};
 use skrifa::raw::TableProvider;
-use skrifa::{FontRef, GlyphId};
+use skrifa::{FontRef, GlyphId, MetadataProvider};
 use unicode_bidi::{Level, ParagraphBidiInfo};
 
 #[derive(Clone, Debug)]
@@ -73,4 +74,21 @@ pub fn shape(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
         return Err("shaped row exceeds its geometry budget".into());
     }
     Ok(ShapedRun { glyphs, advance: x })
+}
+
+/// A bounded outline of glyph `id` from the same font bytes that shaped it, in em units.
+/// [`crate::GlyphError::Missing`] for a glyph the font lacks, [`crate::GlyphError::TooComplex`]
+/// for one whose outline is past the drawing budget.
+pub fn outline(bytes: &[u8], id: GlyphId) -> Result<crate::GlyphOutline, crate::GlyphError> {
+    let font = FontRef::new(bytes).map_err(|_| crate::GlyphError::Missing)?;
+    if font.maxp().map_or(true, |m| id.to_u32() >= u32::from(m.num_glyphs())) {
+        return Err(crate::GlyphError::Missing);
+    }
+    let loc = LocationRef::default();
+    let scale = 1.0 / font.metrics(Size::unscaled(), loc).units_per_em.max(1) as f64;
+    let width = font.glyph_metrics(Size::unscaled(), loc).advance_width(id).unwrap_or(0.0) as f64 * scale;
+    if font.outline_glyphs().get(id).is_none() {
+        return Ok(crate::GlyphOutline { contours: Vec::new(), width, bbox: [0.0, 0.0, width, 0.0] });
+    }
+    crate::script::bounded_outline(&font, id, width)
 }

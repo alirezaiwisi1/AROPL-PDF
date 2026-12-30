@@ -2343,6 +2343,39 @@ usage = "UI font, embedded in the app; demo PDF labels"
 sha256 = "78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3"
 
 [[asset]]
+path = "assets/models/ketab_v10.onnx"
+title = "Ketab OCR line reader v10"
+author = "Nima Akbarzadeh (iw4p)"
+source = "https://huggingface.co/iw4p/ketab-ocr (models/v10.onnx; the alphabet from the file's own metadata, in crates/ocr/src/ketab_alphabet.txt)"
+licence = "Apache-2.0"
+licence_file = "assets/models/ketab_v10.LICENCE.txt"
+kind = "model"
+usage = "Reads printed Persian (Arabic script) on scanned pages, run in the engine (rten) on the lines found by the ink on the page; the bundled ocrs models read Latin script only. The line preparation and the visual-to-reading-order step (the `_islands` candidate of its bidi.py) are PdfCraft's own Rust following the ketab-ocr package (Apache-2.0)"
+sha256 = "98208e30cc78d10baa4db833f6152904b70ff36d9690fb96dc310ae23e15d144"
+
+[[asset]]
+path = "assets/models/fas.traineddata"
+title = "Tesseract Persian traineddata (tessdata_fast)"
+author = "The Tesseract OCR Project Authors"
+source = "https://github.com/tesseract-ocr/tessdata_fast (fas.traineddata)"
+licence = "Apache-2.0"
+licence_file = "assets/models/fas.traineddata.LICENCE.txt"
+kind = "model"
+usage = "Text recognition of Persian (and Arabic-script) scans on Android, run by Tesseract4Android (Apache-2.0): the bundled ocrs models read Latin script only, so a Persian scan had no text to search, select or read aloud"
+sha256 = "db1c0a91208aff00d3cf1ed2c1d23f76419afd5f024688b4f71adc3f2ce4a505"
+
+[[asset]]
+path = "assets/fonts/NotoSansArabic.ttf"
+title = "Noto Sans Arabic"
+author = "The Noto Project Authors"
+source = "https://github.com/notofonts/arabic (via craft-fonts fonts/noto-sans-arabic/NotoSansArabic.ttf)"
+licence = "OFL-1.1"
+licence_file = "assets/fonts/OFL-NotoSansArabic.txt"
+kind = "font"
+usage = "Persian, Arabic and Urdu text written into PDFs (Edit text, Add text, page_add_text) and drawn in comment text boxes as this face's shaped outlines; bundled in every build, so no craft-fonts checkout is needed for Arabic-script editing"
+sha256 = "63111b5b2e074dd48cc67692e0a2726d86ee94c1c37fe8598257b7b4e87e869e"
+
+[[asset]]
 path = "assets/fonts/JetBrainsMono-Regular.ttf"
 title = "JetBrains Mono Regular"
 author = "The JetBrains Mono Project Authors"
@@ -3595,3 +3628,4 @@ licence_file = "LICENSE-MIT"
 kind = "document"
 usage = "Font fallback tests (crates/render/src/system_font.rs)"
 sha256 = "53dec767dad94e62b0724921eb47c9ef0de7502b07329d2bd728d514e75f7fff"
+

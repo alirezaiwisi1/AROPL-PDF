@@ -136,6 +136,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::MarkDecorative { .. }
         | Edit::MarkTagArtifact { .. }
         | Edit::AddOcrText { .. }
+        | Edit::RemoveOcrText { .. }
         | Edit::SetDocumentScript { .. }
         | Edit::SetFieldScript { .. }
         | Edit::RemoveStandardId { .. }
@@ -690,7 +691,22 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::RemoveStandardId { standard } => pdfcraft_organize::remove_standard_id(doc, *standard)?,
         Edit::SetDocumentScript { name, script } => pdfcraft_forms::set_document_script(doc, name, script.as_deref())?,
         Edit::AddOcrText { page, words } => {
-            pdfcraft_edit::stamp(doc, *page, "OCR", pdfcraft_ocr::text_layer(words))?;
+            let page = *page;
+            // Persian and Arabic words are drawn in the Arabic face's shaped glyphs, in a Type 3
+            // font added to the page's resources; the layer names it.
+            let layer = pdfcraft_ocr::ArabicLayer::new(words);
+            let name = match &layer {
+                Some(layer) => {
+                    let font = pdfcraft_ocr::arabic_font_object(doc, layer);
+                    pdfcraft_edit::add_shaped_font(doc, page, pdfcraft_ocr::ArabicLayer::NAME, font)?
+                }
+                None => String::new(),
+            };
+            let content = pdfcraft_ocr::text_layer(words, layer.as_ref().map(|l| (name.as_str(), l)));
+            pdfcraft_edit::stamp(doc, page, "OCR", content)?;
+        }
+        Edit::RemoveOcrText { page } => {
+            pdfcraft_edit::remove_ocr_layer(doc, *page)?;
         }
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,
         Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,

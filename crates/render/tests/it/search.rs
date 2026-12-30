@@ -1,4 +1,4 @@
-use pdfcraft_render::{PageText, TextGlyph, text::fold_case};
+use pdfcraft_render::{PageText, TextGlyph, text::fold_search};
 use std::ops::Range;
 
 fn page(parts: &[&str]) -> PageText {
@@ -11,7 +11,7 @@ fn page(parts: &[&str]) -> PageText {
 
 // The original straightforward search is an independent oracle for valid page metadata.
 fn reference(page: &PageText, query: &str, sensitive: bool, whole: bool, limit: usize) -> Vec<Range<usize>> {
-    let fold = |s: &str| if sensitive { s.to_owned() } else { fold_case(s) };
+    let fold = |s: &str| fold_search(s, sensitive);
     let needle: Vec<char> = fold(query).split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
     if needle.is_empty() || limit == 0 {
         return Vec::new();
@@ -69,7 +69,7 @@ fn whole_word_rejection_keeps_overlapping_candidates() {
 
 #[test]
 fn search_matches_reference_for_unicode_gaps_limits_and_word_boundaries() {
-    let alphabet = ["a", "b", " ", "-", "İ", "ı", "ς", "Σ", "\t", "\n", "ffi", "", "界", "e\u{301}", "العربية"];
+    let alphabet = ["a", "b", " ", "-", "İ", "ı", "ς", "Σ", "\t", "\n", "ffi", "", "界", "e\u{301}", "العربية", "ي", "ی", "ك", "ک", "\u{200C}", "\u{64E}", "\u{640}", "۱", "١", "1"];
     let mut seed = 1234567u64;
     let mut next = || {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
@@ -109,4 +109,22 @@ fn long_repeated_prefix_search_preserves_the_last_match_and_limit() {
     let query = format!("{}b", "a".repeat(4095));
     assert_eq!(text.find_opts_limited(&query, false, false, 1), vec![126977..131073]);
     assert!(text.find(&format!("{}c", "a".repeat(4095))).is_empty());
+}
+
+#[test]
+fn persian_spellings_find_each_other() {
+    // One glyph per character, as a PDF's text layer gives them.
+    let text = page(&["ع", "ل", "ي", " ", "ك", "ت", "ا", "ب", " ", "م", "ی", "\u{200C}", "ر", "و", "م", " ", "ک", "\u{650}", "ت", "ـ", "ا", "ب", " ", "۱", "٢", "3"]);
+    assert_eq!(text.find("علی"), vec![0..3]);
+    assert_eq!(text.find("كتاب"), vec![4..8, 16..22]);
+    assert_eq!(text.find("کتاب"), vec![4..8, 16..22]);
+    // The half space and a typed space are one gap; the highlight keeps the half-space glyph.
+    assert_eq!(text.find("می روم"), vec![9..15]);
+    assert_eq!(text.find("می\u{200C}روم"), vec![9..15]);
+    assert_eq!(text.find("123"), vec![23..26]);
+    assert_eq!(text.find("۱۲۳"), vec![23..26]);
+    // Whole words and match case keep the Persian equivalences.
+    assert_eq!(text.find_opts("علی", true, true), vec![0..3]);
+    // A half space separates words for search, so a whole-word "روم" finds its part of "می‌روم".
+    assert_eq!(text.find_opts("روم", false, true), vec![12..15]);
 }

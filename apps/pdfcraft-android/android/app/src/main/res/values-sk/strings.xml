@@ -335,6 +335,7 @@
     <string name="read_aloud_voice">Hlas</string>
     <string name="read_aloud_choose_language">Vybrať jazyk</string>
     <string name="read_aloud_voice_settings">Nastavenia hlasu</string>
+    <string name="read_aloud_engine">Nástroj na prevod textu na reč</string>
     <string name="voice_record_comment">Nahrať hlasový komentár</string>
     <string name="voice_mic_failed">Mikrofón sa nepodarilo spustiť. Možno ho práve používa iná aplikácia.</string>
     <string name="voice_nothing_recorded">Nič sa nenahralo.</string>

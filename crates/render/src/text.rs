@@ -89,6 +89,33 @@ pub fn fold_case(s: &str) -> String {
     out
 }
 
+/// `s` as search compares it: [`fold_case`] unless `case_sensitive`, then, in either mode, the
+/// spellings Persian and Arabic text mixes made one, so a query typed one way finds the other.
+///
+/// - Arabic yeh and alef maksura (`ي`, `ى`) are Persian yeh (`ی`); Arabic kaf (`ك`) is Persian
+///   keheh (`ک`). PDFs and keyboards use both, and they look the same.
+/// - The zero-width non-joiner (U+200C, the half space in `می‌روم`) is a space, so `می روم` finds it.
+/// - Harakat and other Arabic marks (U+064B–U+065F, U+0670) and the tatweel (U+0640) are dropped:
+///   `کِتاب` and `کتاب` are one word.
+/// - Persian and Arabic-Indic digits (`۱۲`, `١٢`) are ASCII digits (`12`).
+///
+/// Unlike [`fold_case`] this can drop characters, so it is only for comparing, never for display.
+pub fn fold_search(s: &str, case_sensitive: bool) -> String {
+    let folded = if case_sensitive { std::borrow::Cow::Borrowed(s) } else { std::borrow::Cow::Owned(fold_case(s)) };
+    folded
+        .chars()
+        .filter_map(|c| match c {
+            '\u{64A}' | '\u{649}' => Some('\u{6CC}'),
+            '\u{643}' => Some('\u{6A9}'),
+            '\u{200C}' => Some(' '),
+            '\u{640}' | '\u{64B}'..='\u{65F}' | '\u{670}' => None,
+            '\u{660}'..='\u{669}' => char::from_digit(u32::from(c) - 0x660, 10),
+            '\u{6F0}'..='\u{6F9}' => char::from_digit(u32::from(c) - 0x6F0, 10),
+            _ => Some(c),
+        })
+        .collect()
+}
+
 /// The text of one page, in content order, with line structure.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageText {

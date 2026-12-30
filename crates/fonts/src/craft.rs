@@ -43,16 +43,24 @@ pub fn ui_chinese_fonts() -> Vec<&'static CraftFont> {
     CRAFT_FONTS.iter().filter(|f| f.covers("Hans")).collect()
 }
 
+/// The scripts the bundled Noto Sans Arabic face is for (Persian, Urdu, Arabic).
+static ARABIC_SCRIPTS: &[&str] = &["Arab"];
+
+/// The bundled Arabic document face (`assets/fonts/NotoSansArabic.ttf`, OFL): every build has it,
+/// like Inter, so Persian and Arabic text can be written into PDFs without craft-fonts.
+static NOTO_SANS_ARABIC_FACE: CraftFont =
+    CraftFont { family: "Noto Sans Arabic", style: "Regular", scripts: ARABIC_SCRIPTS, bytes: include_bytes!("../../../assets/fonts/NotoSansArabic.ttf") };
+
 /// The `Arab` craft-fonts faces for Arabic-script interface text (file names, document titles),
 /// in manifest order. Empty when built without craft-fonts or when it has no Arabic face.
 pub fn ui_arabic_fonts() -> Vec<&'static CraftFont> {
     arabic(CRAFT_FONTS.iter())
 }
 
-/// The face for Arabic text written into PDFs: the first `Arab` face. `None` when built without
-/// craft-fonts or when its revision has no Arabic face.
+/// The face for Arabic text written into PDFs: the first `Arab` face of craft-fonts, else the
+/// bundled Noto Sans Arabic (every build has one).
 pub fn document_arabic_font() -> Option<&'static CraftFont> {
-    ui_arabic_fonts().into_iter().next()
+    ui_arabic_fonts().into_iter().next().or(Some(&NOTO_SANS_ARABIC_FACE))
 }
 
 fn arabic<'a>(faces: impl IntoIterator<Item = &'a CraftFont>) -> Vec<&'a CraftFont> {

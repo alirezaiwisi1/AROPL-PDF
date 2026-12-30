@@ -1299,6 +1299,19 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["paths", "folder"],
             )),
+        t("ocr_add_words", "Add recognised words", "Add words read by another text recogniser (the phone's Persian and Arabic recognition) as an invisible text layer over the page, so a scan becomes searchable and readable aloud. Each word is {text, rect [x0, y0, x1, y1]} in points from the page's top-left corner, as the page is shown. Arabic-script words are drawn in the bundled Arabic face's shaped glyphs, so they stay selectable and searchable. Undoable as one step.")
+            .cmd("ocr.recognize")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "page": { "type": "integer", "minimum": 1 },
+                    "words": { "type": "array", "minItems": 1, "items": { "type": "object", "properties": {
+                        "text": { "type": "string", "minLength": 1 },
+                        "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 } },
+                        "required": ["text", "rect"] } },
+                }),
+                &["doc", "page", "words"],
+            )),
         t("ocr_status", "OCR status", "Whether text recognition is available (its models are installed: release packages include them; a source build fetches them with `cargo xtask models`; PDFCRAFT_MODELS overrides), where it looks for them, and the languages it reads.")
             .ro()
             .cmd("ocr.recognize")

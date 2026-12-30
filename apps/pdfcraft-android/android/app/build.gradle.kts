@@ -226,7 +226,16 @@ abstract class OcrModels : DefaultTask() {
         val files = src.listFiles { f -> f.isFile }.orEmpty()
         if (files.none { it.extension == "rten" }) return
         out.mkdirs()
-        for (f in files) f.copyTo(File(out, f.name), overwrite = true)
+        // The Latin pair (`*.rten`), the Persian reader (Ketab OCR, `*.onnx`) and the Tesseract
+        // models all live beside each other: the engine finds the Persian one by name, and Tesseract
+        // wants <dir>/<lang>.traineddata, which the tessdata folder below provides.
+        for (f in files.filter { it.extension in setOf("rten", "onnx") }) f.copyTo(File(out, f.name), overwrite = true)
+        val tess = File(outputDir.get().asFile, "tessdata")
+        tess.deleteRecursively()
+        val trained = files.filter { it.extension == "traineddata" }
+        if (trained.isEmpty()) return
+        tess.mkdirs()
+        for (f in trained) f.copyTo(File(tess, f.name), overwrite = true)
     }
 }
 
@@ -333,6 +342,9 @@ androidComponents {
                 File(assetsDir, "fonts/OFL-Inter.txt") to "licences/OFL-Inter.txt",
                 File(assetsDir, "icons/LICENSE-lucide.txt") to "licences/LICENSE-lucide.txt",
                 File(assetsDir, "fonts/OFL-DancingScript.txt") to "licences/OFL-DancingScript.txt",
+                File(assetsDir, "fonts/OFL-NotoSansArabic.txt") to "licences/OFL-NotoSansArabic.txt",
+                File(assetsDir, "models/fas.traineddata.LICENCE.txt") to "licences/LICENSE-tesseract.txt",
+                File(assetsDir, "models/ketab_v10.LICENCE.txt") to "licences/LICENSE-ketab-ocr.txt",
                 File(cargoWorkspaceDir, "vendor/hayro-interpret/assets/LICENSE_FOXIT") to "licences/LICENSE-foxit.txt",
             )
             files.from(map.keys)
@@ -371,5 +383,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.exifinterface)
     implementation(libs.jna) { artifact { type = "aar" } }
+    // Persian (and other) text recognition for scans, offline
+    implementation(libs.tesseract4android)
     testImplementation(libs.junit)
 }

@@ -642,6 +642,17 @@ fn case_folding_keeps_one_character_per_character() {
     assert_eq!(fold_case("Σσς"), "σσσ");
 }
 
+#[test]
+fn search_folding_joins_persian_spellings() {
+    assert_eq!(fold_search("علي كتاب", false), "علی کتاب");
+    assert_eq!(fold_search("ى", true), "ی");
+    assert_eq!(fold_search("می\u{200C}روم", false), "می روم");
+    assert_eq!(fold_search("کِتـاب", false), "کتاب");
+    assert_eq!(fold_search("۱۲ ١٢ 12", false), "12 12 12");
+    assert_eq!(fold_search("ΣTRASSE", true), "ΣTRASSE");
+    assert_eq!(fold_search("ΣTRASSE", false), "σtrasse");
+}
+
 fn g(t: &str, x0: f32, y0: f32, x1: f32) -> TextGlyph {
     let rect = [x0, y0, x1, y0 + 10.0];
     TextGlyph { text: t.into(), rect, quad: [[x0, y0], [x1, y0], [x1, rect[3]], [x0, rect[3]]], direction: [1.0, 0.0] }

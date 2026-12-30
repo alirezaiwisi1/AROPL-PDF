@@ -276,10 +276,15 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
                         vm.tapField(doc, at) -> Unit
                         vm.tapComment(doc, at) -> Unit
                         vm.tapLink(doc, at) -> Unit
-                        // while reading aloud, a word moves the reading there; anywhere else shows or hides the bars
+                        // While reading aloud the bar is put away by a tap, as the main bars are, so it
+                        // doesn't sit over the page; once it is away, a tap on a word reads from there.
                         vm.readAloud != null && at != null && ctl.tool == ViewerTool.None -> scope.launch {
-                            val slop = 12f / doc.viewer.pixelsPerPoint(at.page).coerceAtLeast(0.1f) * density.density
-                            if (!vm.readAloudAt(doc, at, slop)) ctl.toggleBars()
+                            if (ctl.barsVisible) {
+                                ctl.toggleBars()
+                            } else {
+                                val slop = 12f / doc.viewer.pixelsPerPoint(at.page).coerceAtLeast(0.1f) * density.density
+                                if (!vm.readAloudAt(doc, at, slop)) ctl.toggleBars()
+                            }
                         }
                         doc.viewer.mode == PageMode.SinglePage && doc.viewer.zoom <= 1.01f && edgeTap(p.x, doc.viewer.viewW) != 0 -> {
                             doc.viewer.goToPage(doc.viewer.currentPage + edgeTap(p.x, doc.viewer.viewW))
@@ -537,7 +542,7 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
             }
         }
         vm.replyPrompt?.takeIf { it.doc === doc }?.let { ReplySheet(vm, it) }
-        vm.readAloud?.let { ReadAloudBar(vm, doc, it) }
+        vm.readAloud?.let { ReadAloudBar(vm, doc, it, ctl) }
         if (ctl.goToPage) GoToPageDialog(doc, onDismiss = { ctl.goToPage = false })
         if (ctl.pagesOpen) PagesScreen(vm, doc, onClose = { ctl.pagesOpen = false })
     }

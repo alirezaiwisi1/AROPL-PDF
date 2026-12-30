@@ -386,6 +386,12 @@ pub enum Edit {
         page: usize,
         words: Vec<pdfcraft_ocr::PlacedWord>,
     },
+    /// Scan & OCR ▸ Recognize text, again: take off the OCR layer an earlier run added to `page`
+    /// (and its `PCAr` font) before reading it anew, so a layer read in the wrong script doesn't
+    /// keep the page from ever being read.
+    RemoveOcrText {
+        page: usize,
+    },
     /// Edit a PDF ▸ Edit text: replace the text of line `line` (from `Document::text_lines`) on
     /// `page`, in its own font when it can show it, else in Helvetica.
     EditTextLine {
