@@ -79,8 +79,7 @@ fn a_persian_scan_line_is_read_as_persian_text() {
     assert!(ink > 500, "the drawn line has ink: {ink} px");
     let read = recognizer.read_line(&line, 420, 90).expect("read");
     // The model reads Persian: most of the words' letters come back, in Arabic script.
-    let hits = read.text.chars().filter(|c| "سلامدنیا".contains(*c)).count();
-    assert!(hits >= 4, "read {:?} (confidence {:.2}), expected Persian for سلام دنیا", read.text, read.confidence);
+    assert_eq!(read.text, "سلام دنیا", "confidence {:.2}", read.confidence);
     assert!(arabic::is_arabic_text(&read.text), "the reading is Arabic script, not Latin rubbish: {:?}", read.text);
 }
 
@@ -90,7 +89,7 @@ fn a_persian_scan_line_is_read_as_persian_text() {
 fn a_full_width_persian_line_is_read_whole() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/models");
     if !arabic::available(&dir) || pdfcraft_fonts::document_arabic_font().is_none() {
-        eprintln!("skipping: the PaddleOCR Arabic model or the Arabic face is not here");
+        eprintln!("skipping: the Persian (Ketab OCR) model or the Arabic face is not here");
         return;
     }
     let recognizer = arabic::engine(&dir).expect("load");
@@ -100,5 +99,7 @@ fn a_full_width_persian_line_is_read_whole() {
     let read = recognizer.read_line(&line, w, h).expect("read");
     let words: Vec<&str> = text.split(' ').collect();
     let found = words.iter().filter(|word| read.text.contains(**word)).count();
-    assert!(found * 2 >= words.len(), "read {:?} (confidence {:.2}): {found} of {} words", read.text, read.confidence, words.len());
+    // Every word: PaddleOCR's Arabic model, used before, got about half and still passed a
+    // half-the-words bar, so that bar could not tell a weaker reader from this one.
+    assert_eq!(found, words.len(), "read {:?} (confidence {:.2}): {found} of {} words", read.text, read.confidence, words.len());
 }

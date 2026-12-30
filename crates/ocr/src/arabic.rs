@@ -6,6 +6,10 @@
 //! trained for printed Persian. On the user's own scan it read 0.4 % of letters wrong where
 //! PaddleOCR's general Arabic model, used before, read 15 to 50 % wrong.
 //!
+//! ponytail: Persian only. Its 181-letter alphabet has no Arabic ي ك ى (they come back as the
+//! Persian ی ک ی, which search folds together anyway) and no Urdu ے ں ٹ ڈ ڑ ھ, so an Urdu scan
+//! reads with wrong letters. Add a second reader if Urdu or Arabic scans matter.
+//!
 //! The model ([`ARABIC_MODEL`]) takes one line, grey, 48 pixels high, ink 1 on paper 0, and the
 //! line's width; it answers log-probabilities over [`KETAB_ALPHABET`] (the blank at index 0) for
 //! every 4 columns, in visual (left-to-right) order. [`normalise`] prepares a line the way the

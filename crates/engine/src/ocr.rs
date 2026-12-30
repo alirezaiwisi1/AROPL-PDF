@@ -93,8 +93,9 @@ pub fn engine() -> Result<Arc<Ocr>, String> {
     Ok(o)
 }
 
-/// The Arabic-script recogniser (Persian, Arabic, Urdu), when its model sits beside the Latin
-/// ones. It reads the lines those can't; `None` leaves recognition as it was.
+/// The Persian recogniser (Ketab OCR), when its model sits beside the Latin ones. It reads the
+/// Arabic-script lines those can't; `None` leaves recognition as it was. Persian only: see
+/// [`pdfcraft_ocr::arabic`] for what it does to Arabic and Urdu.
 pub fn arabic_engine() -> Option<Arc<pdfcraft_ocr::arabic::Recognizer>> {
     let dir = Models::find()?.detection.parent().map(std::path::Path::to_path_buf)?;
     pdfcraft_ocr::arabic::available(&dir).then(|| pdfcraft_ocr::arabic::engine(&dir).ok()).flatten()
