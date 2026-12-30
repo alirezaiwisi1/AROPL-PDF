@@ -1,5 +1,5 @@
 //! Shaping an explicitly selected source/document face, with OpenType features and UAX #9.
-use harfrust::{BufferClusterLevel, Direction, ShapeOptions, ShaperData, UnicodeBuffer};
+use harfrust::{Buffer, ClusterLevel, Direction, ShapeOptions, ShaperFont};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -34,9 +34,9 @@ pub fn shape(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
     if text.chars().any(|c| matches!(u32::from(c), 0x0600..=0x06ff | 0x0750..=0x077f | 0x08a0..=0x0fff | 0x1780..=0x17ff)) && face.gsub().is_err() {
         return Err("the source subset has no contextual substitution tables; select its full font".into());
     }
-    let data = ShaperData::new(&face);
-    let shaper = data.shaper(&face).build();
-    let em = f64::from(shaper.units_per_em().max(1));
+    let font = shaping_font(bytes).ok_or("the font cannot be read for shaping")?;
+    let shaper = ShaperFont::new(&font);
+    let em = f64::from(font.units_per_em().max(1));
     let base = if unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl { Level::rtl() } else { Level::ltr() };
     let bidi = ParagraphBidiInfo::new(text, Some(base));
     let (levels, runs) = bidi.visual_runs(0..text.len());
@@ -45,12 +45,13 @@ pub fn shape(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
     for run in runs {
         let Some(input) = text.get(run.clone()) else { continue };
         let rtl = levels.get(run.start).is_some_and(Level::is_rtl);
-        let mut buffer = UnicodeBuffer::new();
+        let mut buffer = Buffer::new();
         buffer.push_str(input);
-        buffer.set_cluster_level(BufferClusterLevel::MonotoneGraphemes);
+        buffer.set_cluster_level(ClusterLevel::MonotoneGraphemes);
         buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
         buffer.guess_segment_properties();
-        let output = shaper.shape(buffer, ShapeOptions::new());
+        harfrust::shape(&shaper, &mut buffer, ShapeOptions::new()).map_err(|e| e.to_string())?;
+        let output = &buffer;
         let mut starts: Vec<_> = output.glyph_infos().iter().map(|g| g.cluster as usize).collect();
         starts.sort_unstable();
         starts.dedup();
@@ -74,6 +75,25 @@ pub fn shape(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
         return Err("shaped row exceeds its geometry budget".into());
     }
     Ok(ShapedRun { glyphs, advance: x })
+}
+
+/// harfrust's font for `bytes`. harfrust owns its font data and keeps its layout tables with it,
+/// so the last face shaped on this thread is kept (compared by content, which is cheap next to
+/// reading its tables again): an OCR layer shapes every word of a page in the same face.
+fn shaping_font(bytes: &[u8]) -> Option<harfrust::Font> {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(Vec<u8>, harfrust::Font)>> = const { std::cell::RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|last| {
+        if let Some((kept, font)) = last.as_ref()
+            && kept.as_slice() == bytes
+        {
+            return Some(font.clone());
+        }
+        let font = harfrust::Font::new(bytes.to_vec(), 0)?;
+        *last = Some((bytes.to_vec(), font.clone()));
+        Some(font)
+    })
 }
 
 /// A bounded outline of glyph `id` from the same font bytes that shaped it, in em units.

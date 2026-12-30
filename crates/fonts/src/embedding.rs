@@ -91,7 +91,7 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
     if font.charmap().mappings().take(65_535).count() >= 65_535 {
         return Err("the selected font has too many Unicode mappings for one PDF font".into());
     }
-    if font.charmap().mappings().any(|(_, g)| g.to_u32() >= u32::from(m.glyph_count)) {
+    if font.charmap().mappings().any(|(_, g)| g.to_u32() >= m.glyph_count) {
         return Err("the selected font maps Unicode to a glyph outside its program".into());
     }
     Ok(())
@@ -150,7 +150,7 @@ pub fn embed_mapping(
         for (offset, (unicode, gid)) in chunk.iter().enumerate() {
             let cid = u16::try_from(chunk_index.saturating_mul(100).saturating_add(offset).saturating_add(1)).map_err(|_| "font mapping limit")?;
             let glyph = u16::try_from(gid.to_u32()).map_err(|_| "font glyph limit")?;
-            if glyph == 0 || u32::from(glyph) >= u32::from(m.glyph_count) {
+            if glyph == 0 || u32::from(glyph) >= m.glyph_count {
                 return Err("font contains an unavailable shaped glyph".into());
             }
             let width = advances.advance_width(*gid).unwrap_or(0.0) as f64 * scale;

@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use harfrust::{BufferClusterLevel, Direction, ShapeOptions, ShaperData, UnicodeBuffer, script};
+use harfrust::{Buffer, ClusterLevel, Direction, Script, ShapeOptions, ShaperFont};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
@@ -45,11 +45,13 @@ impl ShapedScript {
     }
 }
 
-fn face(script: ShapedScript) -> Option<&'static (FontRef<'static>, ShaperData)> {
-    static FACE: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
-    static HEBREW: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
-    static THAI: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
-    static INTER: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
+/// A bundled face read twice: by skrifa for outlines and metrics, and by harfrust for shaping
+/// (which keeps its own layout cache with the font).
+fn face(script: ShapedScript) -> Option<&'static (FontRef<'static>, harfrust::Font)> {
+    static FACE: OnceLock<Option<(FontRef<'static>, harfrust::Font)>> = OnceLock::new();
+    static HEBREW: OnceLock<Option<(FontRef<'static>, harfrust::Font)>> = OnceLock::new();
+    static THAI: OnceLock<Option<(FontRef<'static>, harfrust::Font)>> = OnceLock::new();
+    static INTER: OnceLock<Option<(FontRef<'static>, harfrust::Font)>> = OnceLock::new();
     let cache = match script {
         ShapedScript::Arabic => &FACE,
         ShapedScript::Hebrew => &HEBREW,
@@ -58,9 +60,8 @@ fn face(script: ShapedScript) -> Option<&'static (FontRef<'static>, ShaperData)>
     };
     cache
         .get_or_init(|| {
-            let font = FontRef::new(script.font()?.bytes).ok()?;
-            let data = ShaperData::new(&font);
-            Some((font, data))
+            let bytes = script.font()?.bytes;
+            Some((FontRef::new(bytes).ok()?, harfrust::Font::new(bytes, 0)?))
         })
         .as_ref()
 }
@@ -105,26 +106,27 @@ pub fn shape_inter(text: &str, rtl: bool) -> Result<Vec<ShapedCluster>, GlyphErr
 }
 
 fn shape_script(text: &str, rtl: bool, kind: ShapedScript) -> Result<Vec<ShapedCluster>, GlyphError> {
-    let (font, data) = face(kind).ok_or(GlyphError::NoFont)?;
-    let shaper = data.shaper(font).build();
-    let scale = 1.0 / f64::from(shaper.units_per_em().max(1));
-    let mut buffer = UnicodeBuffer::new();
+    let (_, font) = face(kind).ok_or(GlyphError::NoFont)?;
+    let shaper = ShaperFont::new(font);
+    let scale = 1.0 / f64::from(font.units_per_em().max(1));
+    let mut buffer = Buffer::new();
     buffer.push_str(text);
     buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
     match kind {
-        ShapedScript::Arabic => buffer.set_script(script::ARABIC),
-        ShapedScript::Hebrew => buffer.set_script(script::HEBREW),
-        ShapedScript::Thai => buffer.set_script(script::THAI),
+        ShapedScript::Arabic => buffer.set_script(Some(Script::ARABIC)),
+        ShapedScript::Hebrew => buffer.set_script(Some(Script::HEBREW)),
+        ShapedScript::Thai => buffer.set_script(Some(Script::THAI)),
         // Latin, Greek or Cyrillic, from the text itself.
         ShapedScript::Inter => buffer.guess_segment_properties(),
     }
     // Preserve the historical Arabic per-character mapping (Inter's text gets the same); Hebrew and
     // Thai marks stay with their base.
     buffer.set_cluster_level(match kind {
-        ShapedScript::Arabic | ShapedScript::Inter => BufferClusterLevel::Characters,
-        ShapedScript::Hebrew | ShapedScript::Thai => BufferClusterLevel::MonotoneGraphemes,
+        ShapedScript::Arabic | ShapedScript::Inter => ClusterLevel::Characters,
+        ShapedScript::Hebrew | ShapedScript::Thai => ClusterLevel::MonotoneGraphemes,
     });
-    let shaped = shaper.shape(buffer, ShapeOptions::new());
+    harfrust::shape(&shaper, &mut buffer, ShapeOptions::new()).map_err(|_| GlyphError::Missing)?;
+    let shaped = &buffer;
     // Clusters are byte offsets into `text`; a cluster shows the characters up to the next one.
     let mut starts: Vec<usize> = shaped.glyph_infos().iter().map(|g| g.cluster as usize).collect();
     starts.sort_unstable();
