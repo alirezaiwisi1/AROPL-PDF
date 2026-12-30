@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 
 pub use pdfcraft_fonts::helvetica_width;
 
-/// Arabic-script recognition (Persian, Arabic, Urdu) with PaddleOCR's model, for lines the Latin
-/// models can't read.
+/// Persian (Arabic-script) recognition with Ketab OCR's reader, for lines the Latin models can't
+/// read.
 pub mod arabic;
 
 /// The model files, as named in ATTRIBUTION.toml.
@@ -148,13 +148,7 @@ impl Ocr {
 
     /// [`Ocr::recognize`] with the Arabic model (when `arabic` is given and installed) reading
     /// the page's Arabic-script lines.
-    pub fn recognize_with(
-        &self,
-        pixels: &[u8],
-        width: u32,
-        height: u32,
-        arabic: Option<&crate::arabic::Recognizer>,
-    ) -> Result<Vec<Line>, OcrError> {
+    pub fn recognize_with(&self, pixels: &[u8], width: u32, height: u32, arabic: Option<&crate::arabic::Recognizer>) -> Result<Vec<Line>, OcrError> {
         if width == 0 || height == 0 || pixels.is_empty() {
             return Err(OcrError::EmptyImage);
         }
@@ -218,12 +212,7 @@ fn combine(latin: Vec<Line>, arabic: Vec<crate::arabic::ReadLine>) -> Vec<Line> 
             }
         }
         // The Latin reading of the same stretch of page, for comparison.
-        let latin_text: String = inside
-            .iter()
-            .flat_map(|i| latin[*i].words.iter())
-            .map(|w| w.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let latin_text: String = inside.iter().flat_map(|i| latin[*i].words.iter()).map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
         let keep_arabic = script || (!inside.is_empty() && looks_unread(&latin_text));
         if keep_arabic && !ar.text.trim().is_empty() {
             for i in &inside {
@@ -262,11 +251,7 @@ pub fn looks_unread(text: &str) -> bool {
     // A reading has a vowel and a word of at least three letters; the rubbish the Latin models
     // make of Arabic script is vowel-less or wordless ("to a ", "u u", "|").
     let vowels = letters.iter().filter(|c| matches!(c.to_ascii_lowercase(), 'a' | 'e' | 'i' | 'o' | 'u' | 'y')).count();
-    let longest = text
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .map(|w| w.chars().filter(|c| c.is_ascii_lowercase()).count())
-        .max()
-        .unwrap_or(0);
+    let longest = text.split(|c: char| !c.is_ascii_alphabetic()).map(|w| w.chars().filter(|c| c.is_ascii_lowercase()).count()).max().unwrap_or(0);
     vowels == 0 || longest < 3
 }
 
@@ -589,7 +574,12 @@ mod tests {
         let line = "از اینکه به من پیوستید متشکرم و از شما پروفسور هالیفولک متشکرم که امشب به ما پیوستید";
         let words: Vec<PlacedWord> = (0..40)
             .flat_map(|row| line.split(' ').enumerate().map(move |(i, t)| (row, i, t)))
-            .map(|(row, i, t)| PlacedWord { text: t.into(), origin: [500.0 - 30.0 * i as f64, 700.0 - 15.0 * row as f64], across: [25.0, 0.0], up: [0.0, 10.0] })
+            .map(|(row, i, t)| PlacedWord {
+                text: t.into(),
+                origin: [500.0 - 30.0 * i as f64, 700.0 - 15.0 * row as f64],
+                across: [25.0, 0.0],
+                up: [0.0, 10.0],
+            })
             .collect();
         if pdfcraft_fonts::document_arabic_font().is_none() {
             eprintln!("skipping: this build has no Arabic face");

@@ -55,6 +55,9 @@ class Engine private constructor(val session: MobileSession) {
         val names = runCatching { context.assets.list("models")?.toList() }.getOrNull().orEmpty()
         if (names.none { it.endsWith(".rten") }) return false
         val dir = java.io.File(context.filesDir, "models").apply { mkdirs() }
+        // A model an earlier version shipped and this one replaced (the PaddleOCR Arabic reader
+        // before Ketab OCR) would only take space: whatever the assets no longer hold goes.
+        dir.listFiles { f -> f.isFile && f.name !in names && !f.name.endsWith(".part") }?.forEach { it.delete() }
         for (name in names) {
             val target = java.io.File(dir, name)
             if (target.isFile && target.length() > 0) continue
@@ -63,7 +66,7 @@ class Engine private constructor(val session: MobileSession) {
             tmp.renameTo(target)
         }
         // Tesseract's models sit in a folder of its own (it wants <dir>/<lang>.traineddata). The
-        // PaddleOCR Arabic recogniser needs no unpacking of its own: it is an .onnx beside the
+        // Persian reader (Ketab OCR) needs no unpacking of its own: it is an .onnx beside the
         // Latin pair above, where the engine looks for it by name.
         runCatching { PersianText.prepare(context) }
         android.system.Os.setenv("PDFCRAFT_MODELS", dir.absolutePath, true)

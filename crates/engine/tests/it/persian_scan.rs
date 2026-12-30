@@ -83,7 +83,7 @@ fn page_text(s: &Session, id: pdfcraft_engine::DocId) -> String {
 fn a_persian_scan_gives_persian_text_to_read_aloud() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/models");
     if !pdfcraft_ocr::arabic::available(&dir) {
-        eprintln!("skipping: the PaddleOCR Arabic model is not in assets/models");
+        eprintln!("skipping: the Persian (Ketab OCR) model is not in assets/models");
         return;
     }
     if !ocr::available() {

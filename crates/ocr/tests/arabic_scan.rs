@@ -1,4 +1,4 @@
-//! Persian OCR on a scan line, end to end: an image with a Persian line is read by the PaddleOCR
+//! Persian OCR on a scan line, end to end: an image with a Persian line is read by the Ketab OCR
 //! Arabic model. The line is drawn from the bundled Arabic face's own shaped outlines, at the
 //! positions shaping gives them, so the test needs no font renderer and no external tool.
 //!
@@ -64,7 +64,7 @@ fn persian_line(text: &str, width: u32, height: u32) -> Vec<u8> {
 fn a_persian_scan_line_is_read_as_persian_text() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/models");
     if !arabic::available(&dir) {
-        eprintln!("skipping: the PaddleOCR Arabic model is not in assets/models");
+        eprintln!("skipping: the Persian (Ketab OCR) model is not in assets/models");
         return;
     }
     let recognizer = match arabic::engine(&dir) {
