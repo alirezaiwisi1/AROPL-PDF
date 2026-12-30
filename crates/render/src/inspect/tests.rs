@@ -58,10 +58,11 @@ fn an_object_stream_over_the_cap_is_limited_not_failed() {
 
 #[test]
 fn png_predictor_rows_longer_than_the_data_are_refused_before_allocating() {
-    // Vendored lopdf patch: a fuzzed `/Columns 4294967295` allocated two 4 GiB rows before
-    // reading any data. A row that cannot fit in the data is refused up front.
+    // A fuzzed `/Columns 4294967295` allocated two 4 GiB rows before reading any data. A row
+    // that cannot fit in the data is refused up front (a vendored patch until lopdf 0.48, which
+    // refuses it upstream as an incomplete row).
     let e = lopdf::filters::png::decode_frame(&[2, 0, 0, 0], 1, 64 << 20).unwrap_err();
-    assert!(e.to_string().contains("longer than the data"), "{e}");
+    assert!(e.to_string().contains("incomplete PNG predictor row"), "{e}");
     // A real frame still decodes: two 3-byte rows, the second Up-filtered.
     assert_eq!(lopdf::filters::png::decode_frame(&[0, 1, 2, 3, 2, 1, 1, 1], 1, 3).unwrap(), [1, 2, 3, 2, 3, 4]);
 }

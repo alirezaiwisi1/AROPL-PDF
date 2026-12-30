@@ -2388,7 +2388,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lopdf"
-version = "0.45.0"
+version = "0.48.0"
 dependencies = [
  "aes",
  "bitflags 2.13.2",
@@ -2404,7 +2404,6 @@ dependencies = [
  "log",
  "md-5",
  "nom 8.0.0",
- "rand",
  "rangemap",
  "rayon",
  "sha2 0.11.1",

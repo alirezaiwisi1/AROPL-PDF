@@ -66,7 +66,7 @@ pdfcraft-automation = { path = "crates/automation", version = "0.18.1", default-
 # pdf
 hayro = "0.7.1"
 hayro-syntax = "0.7.2"
-lopdf = "0.45"
+lopdf = "0.48"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 weezl = "0.2"
 # CCITT Group 4 encoding (pdfcraft-filters); already in the tree through tiff.

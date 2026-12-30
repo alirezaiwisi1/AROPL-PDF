@@ -501,7 +501,7 @@ pub(crate) mod tests {
         let drawn = render(RenderConfig::default().on_screen());
         let n = ink(&drawn);
         assert!(n > 400, "the Persian line has ink: {n}");
-        std::fs::write(std::env::temp_dir().join("pdfcraft-fa-nonembedded.rgba"), drawn.rgba.to_vec()).ok();
+        std::fs::write(std::env::temp_dir().join("pdfcraft-fa-nonembedded.rgba"), &drawn.rgba).ok();
     }
 
     const SCRIPTS: [Script; 4] = [Script::Japanese, Script::SimplifiedChinese, Script::TraditionalChinese, Script::Korean];
