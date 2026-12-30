@@ -222,7 +222,7 @@ private fun LicencesScreen(vm: AppViewModel) {
     androidx.activity.compose.BackHandler { vm.showLicences = false }
     // the full texts of the bundled notices, in the order of the entries below
     val texts = remember {
-        listOf("LICENSE-lucide.txt", "OFL-Inter.txt", "OFL-DancingScript.txt", "OFL-NotoSansArabic.txt", "LICENSE-tesseract.txt", "LICENSE-ketab-ocr.txt", "LICENSE-paddleocr.txt", "LICENSE-foxit.txt", "LICENSE-adobe-cmaps.txt").map { name ->
+        listOf("LICENSE-lucide.txt", "OFL-Inter.txt", "OFL-DancingScript.txt", "OFL-NotoSansArabic.txt", "LICENSE-ketab-ocr.txt", "LICENSE-paddleocr.txt", "LICENSE-foxit.txt", "LICENSE-adobe-cmaps.txt").map { name ->
             runCatching { context.assets.open("licences/$name").bufferedReader().readText() }.getOrDefault("")
         }
     }
@@ -248,7 +248,6 @@ private fun LicencesScreen(vm: AppViewModel) {
             entry(stringResource(R.string.root_licence_foxit), "BSD-3-Clause, Foxit Software Inc. and the PDFium Authors")
             entry(stringResource(R.string.root_licence_cmaps), "BSD-3-Clause, Adobe")
             entry("PaddleOCR PP-OCRv6", "Apache-2.0, PaddlePaddle Authors")
-            entry(stringResource(R.string.root_licence_tesseract), "Apache-2.0, The Tesseract OCR Project Authors")
             entry("Ketab OCR", "Apache-2.0, Nima Akbarzadeh")
             entry(stringResource(R.string.root_licence_rust), stringResource(R.string.root_licence_rust_terms))
             for (licence in texts.filter { it.isNotBlank() }) {

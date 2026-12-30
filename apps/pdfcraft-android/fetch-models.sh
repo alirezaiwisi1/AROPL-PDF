@@ -41,7 +41,7 @@ fetch "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5
 fetch "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx" \
   "$out/ppocrv6-small-rec.onnx" "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"
 
-# The Persian models (ketab_v10.onnx, fas.traineddata) and the rest of ATTRIBUTION.txt are committed
+# The Persian model (ketab_v10.onnx) and the rest of ATTRIBUTION.txt are committed
 # in assets/models and not fetched here; the Latin entries are rewritten.
 {
   echo "PdfCraft's text recognition (Scan & OCR) uses these models, unmodified."
@@ -56,8 +56,8 @@ fetch "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84
     echo "  from $source"
     echo "  licence: Apache-2.0 (full text in ppocrv6-small.LICENCE.txt)"
   done
-  # the Persian entries, kept from the committed file
-  [ -f "$out/ATTRIBUTION.txt" ] && echo && sed -n '/^fas.traineddata$/,$p' "$out/ATTRIBUTION.txt"
+  # the Persian entry, kept from the committed file
+  [ -f "$out/ATTRIBUTION.txt" ] && echo && sed -n '/^ketab_v10.onnx$/,$p' "$out/ATTRIBUTION.txt"
 } >"$out/ATTRIBUTION.txt.part"
 mv "$out/ATTRIBUTION.txt.part" "$out/ATTRIBUTION.txt"
 echo "models in $out"

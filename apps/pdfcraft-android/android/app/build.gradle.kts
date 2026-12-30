@@ -226,16 +226,9 @@ abstract class OcrModels : DefaultTask() {
         val files = src.listFiles { f -> f.isFile }.orEmpty()
         if (files.none { it.name == "ppocrv6-small-det.onnx" }) return
         out.mkdirs()
-        // The Latin pair (PP-OCRv6 small, `ppocrv6-small-*.onnx`), the Persian reader (Ketab OCR,
-        // `*.onnx`) and the Tesseract models all live beside each other: the engine finds each by
-        // name, and Tesseract wants <dir>/<lang>.traineddata, which the tessdata folder below provides.
+        // The Latin pair (PP-OCRv6 small, `ppocrv6-small-*.onnx`) and the Persian reader (Ketab OCR,
+        // `*.onnx`) live beside each other: the engine finds each by name.
         for (f in files.filter { it.extension == "onnx" }) f.copyTo(File(out, f.name), overwrite = true)
-        val tess = File(outputDir.get().asFile, "tessdata")
-        tess.deleteRecursively()
-        val trained = files.filter { it.extension == "traineddata" }
-        if (trained.isEmpty()) return
-        tess.mkdirs()
-        for (f in trained) f.copyTo(File(tess, f.name), overwrite = true)
     }
 }
 
@@ -343,7 +336,6 @@ androidComponents {
                 File(assetsDir, "icons/LICENSE-lucide.txt") to "licences/LICENSE-lucide.txt",
                 File(assetsDir, "fonts/OFL-DancingScript.txt") to "licences/OFL-DancingScript.txt",
                 File(assetsDir, "fonts/OFL-NotoSansArabic.txt") to "licences/OFL-NotoSansArabic.txt",
-                File(assetsDir, "models/fas.traineddata.LICENCE.txt") to "licences/LICENSE-tesseract.txt",
                 File(assetsDir, "models/ketab_v10.LICENCE.txt") to "licences/LICENSE-ketab-ocr.txt",
                 File(assetsDir, "models/ppocrv6-small.LICENCE.txt") to "licences/LICENSE-paddleocr.txt",
                 File(cargoWorkspaceDir, "vendor/hayro-interpret/assets/LICENSE_FOXIT") to "licences/LICENSE-foxit.txt",
@@ -384,7 +376,5 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.androidx.exifinterface)
     implementation(libs.jna) { artifact { type = "aar" } }
-    // Persian (and other) text recognition for scans, offline
-    implementation(libs.tesseract4android)
     testImplementation(libs.junit)
 }

@@ -12,13 +12,6 @@ ppocrv6-small-rec.onnx
   from https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx
   licence: Apache-2.0 (full text in ppocrv6-small.LICENCE.txt)
 
-fas.traineddata
-  Tesseract Persian model (tessdata_fast)
-  by The Tesseract OCR Project Authors
-  from https://github.com/tesseract-ocr/tessdata_fast (fas.traineddata)
-  licence: Apache-2.0 (full text in fas.traineddata.LICENCE.txt)
-  Read by Tesseract4Android (Apache-2.0) on Android for Persian scans, which the Latin models above can't read.
-
 ketab_v10.onnx
   Ketab OCR line reader v10
   by Nima Akbarzadeh (iw4p)
