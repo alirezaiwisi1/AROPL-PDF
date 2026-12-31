@@ -24,28 +24,33 @@ pub fn required(text: &str) -> bool {
 }
 
 /// A face read for shaping: harfrust's font, which holds the face's data and its parsed layout
-/// tables. Make one per face and shape every run of it with [`shape_with`] (an OCR layer shapes
-/// every word of a page in the same face).
+/// tables, and that same data, shared with the font (an `Arc` or a `'static` slice, not a copy),
+/// for the tables harfrust does not read and for [`shape`]'s cache. Make one per face and shape
+/// every run of it with [`shape_with`] (an OCR layer shapes every word of a page in the same face).
 #[derive(Clone)]
-pub struct ShapingFace(harfrust::Font);
+pub struct ShapingFace {
+    font: harfrust::Font,
+    bytes: harfrust::font::Blob,
+}
 
 impl ShapingFace {
     /// A face over bytes that live as long as the program (a bundled font): nothing is copied.
     pub fn new_static(bytes: &'static [u8]) -> Option<ShapingFace> {
-        harfrust::Font::new(bytes, 0).map(ShapingFace)
+        Self::from_blob(bytes.into())
     }
 
     /// A face over a copy of `bytes`.
     pub fn new(bytes: &[u8]) -> Option<ShapingFace> {
-        harfrust::Font::new(bytes.to_vec(), 0).map(ShapingFace)
+        Self::from_blob(bytes.to_vec().into())
+    }
+
+    fn from_blob(bytes: harfrust::font::Blob) -> Option<ShapingFace> {
+        Some(ShapingFace { font: harfrust::Font::new(bytes.clone(), 0)?, bytes })
     }
 
     /// The face's own data.
     fn bytes(&self) -> &[u8] {
-        match self.0.source() {
-            harfrust::font::Source::Blob(blob) => blob,
-            _ => &[],
-        }
+        &self.bytes
     }
 }
 
@@ -75,7 +80,7 @@ pub fn shape_with(face: &ShapingFace, text: &str) -> Result<ShapedRun, String> {
     if text.chars().any(|c| matches!(u32::from(c), 0x0600..=0x06ff | 0x0750..=0x077f | 0x08a0..=0x0fff | 0x1780..=0x17ff)) && tables.gsub().is_err() {
         return Err("the source subset has no contextual substitution tables; select its full font".into());
     }
-    let font = &face.0;
+    let font = &face.font;
     let shaper = ShaperFont::new(font);
     let em = f64::from(font.units_per_em().max(1));
     let base = if unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl { Level::rtl() } else { Level::ltr() };
@@ -118,8 +123,8 @@ pub fn shape_with(face: &ShapingFace, text: &str) -> Result<ShapedRun, String> {
     Ok(ShapedRun { glyphs, advance: x })
 }
 
-/// The face for `bytes`, for [`shape`]. The last face shaped on this thread is kept, as the
-/// font alone: it holds its own copy of the data, which is what a new call is compared against.
+/// The face for `bytes`, for [`shape`]. The last face shaped on this thread is kept: it holds one
+/// copy of the data, shared with its font, which is what a new call is compared against.
 fn shaping_face(bytes: &[u8]) -> Option<ShapingFace> {
     thread_local! {
         static LAST: std::cell::RefCell<Option<ShapingFace>> = const { std::cell::RefCell::new(None) };
@@ -157,9 +162,9 @@ pub fn outline(bytes: &[u8], id: GlyphId) -> Result<crate::GlyphOutline, crate::
 mod tests {
     use super::*;
 
-    /// The face kept for the next call is the font alone, holding the one copy of the bytes it
-    /// is compared against (a copy kept beside it held a 16 MB face twice per thread); the same
-    /// bytes again make no new copy.
+    /// The face kept for the next call holds one copy of the bytes, shared by the font and the
+    /// comparison (a copy kept beside it held a 16 MB face twice per thread); the same bytes again
+    /// make no new copy.
     #[test]
     fn the_kept_face_holds_its_bytes_once() {
         let bytes = crate::document_arabic_font().expect("bundled Arabic face").bytes;
@@ -171,5 +176,19 @@ mod tests {
         // A face over bundled bytes copies nothing.
         let fixed = ShapingFace::new_static(bytes).expect("face");
         assert!(std::ptr::eq(fixed.bytes(), bytes));
+        // The bytes a face holds are the font's own data, shared rather than copied again.
+        for face in [&first, &fixed] {
+            let harfrust::font::Source::Blob(data) = face.font.source() else { panic!("the font is read from the face's bytes") };
+            assert!(std::ptr::eq(&**data, face.bytes()));
+        }
+    }
+
+    /// A row [`shape`] does not shape is answered before the font is read: an empty row is empty
+    /// whatever the bytes, a row of several lines is refused as such.
+    #[test]
+    fn a_row_not_shaped_is_answered_before_the_font_is_read() {
+        let run = shape(b"not a font", "").expect("an empty row");
+        assert!(run.glyphs.is_empty() && run.advance == 0.0);
+        assert_eq!(shape(b"not a font", "a\nb").err().as_deref(), Some("shape one bounded text row at a time"));
     }
 }
