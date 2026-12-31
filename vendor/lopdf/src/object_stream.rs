@@ -17,6 +17,13 @@ use rayon::prelude::*;
 #[cfg(feature = "rayon")]
 const MIN_PARALLEL_OBJECTS: usize = 32;
 
+#[cfg(test)]
+thread_local! {
+    /// PdfCraft patch, tests only: run while members are parsed, on the parsing thread, as rayon
+    /// may run work it steals from other threads while this thread waits on the parse.
+    pub(crate) static DURING_PARSE: std::cell::Cell<Option<fn()>> = const { std::cell::Cell::new(None) };
+}
+
 #[derive(Debug)]
 pub struct ObjectStream {
     pub objects: BTreeMap<ObjectId, Object>,
@@ -140,6 +147,10 @@ impl ObjectStream {
 
             Some(((id, 0), object))
         };
+        #[cfg(test)]
+        if let Some(stolen) = DURING_PARSE.get() {
+            stolen();
+        }
         #[cfg(feature = "rayon")]
         let objects = if len / 2 >= MIN_PARALLEL_OBJECTS || rayon::current_thread_index().is_some() {
             numbers[..len]

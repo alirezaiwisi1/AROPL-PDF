@@ -408,11 +408,13 @@ pub const MAX_NESTING_DEPTH: usize = 100;
 const MAX_LOOKUP_DEPTH: usize = 16;
 
 thread_local! {
-    /// PdfCraft patch: how many lookups `MAX_LOOKUP_DEPTH` has refused on this thread. A lookup
-    /// chain runs on one thread from start to end, so a count that changed while a container
-    /// was decoded means the cap refused a lookup of that decode's own chain, which depends on
-    /// the caller's path. (A count for the whole document let a refusal on another of rayon's
-    /// threads keep a good container out of the cache, to be decoded again on every lookup.)
+    /// PdfCraft patch: how many lookups `MAX_LOOKUP_DEPTH` has refused on this thread, less those
+    /// of work stolen while a container's members were parsed (see `Reader::object_stream`). A
+    /// lookup chain runs on one thread from start to end, and the parse is the one place in it
+    /// where rayon may run another job, so a count that changed while a container was decoded
+    /// means the cap refused a lookup of that decode's own chain, which depends on the caller's
+    /// path. (A count for the whole document let a refusal on another of rayon's threads keep a
+    /// good container out of the cache, to be decoded again on every lookup.)
     static LOOKUP_LIMIT_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1320,7 +1322,17 @@ impl<'a> Reader<'a> {
         }
         let decoded = self
             .get_object((container, 0), already_seen)
-            .and_then(|object| ObjectStream::new_with_limit(object.as_stream()?, self.max_decompressed_size))
+            .and_then(|object| {
+                // PdfCraft patch: parsing the members resolves nothing, so a refusal counted while
+                // it runs is one of work rayon ran on this thread while it waited on the parse
+                // (work stolen from another load, on its own chain). It is taken back out, here
+                // and in every container this chain's lookups decode, so the count compared below
+                // holds refusals of this chain alone.
+                let foreign = LOOKUP_LIMIT_HITS.get();
+                let parsed = ObjectStream::new_with_limit(object.as_stream()?, self.max_decompressed_size);
+                LOOKUP_LIMIT_HITS.set(foreign);
+                parsed
+            })
             .map(Arc::new);
         // PdfCraft patch: nor is a decode during which the lookup cap refused a lookup of its own chain (its
         // stream /Length may have been dropped), since the same container read by a shorter path decodes fine.
@@ -3126,6 +3138,47 @@ fn a_lookup_refused_on_another_thread_keeps_the_container_cached() {
     });
     assert!(refused.into_inner() > 0);
     assert_eq!(cached, 200, "every decode of a good container is cached");
+}
+
+/// PdfCraft patch: a lookup the cap refuses in work rayon runs on this thread while it waits on
+/// a container's parse (work stolen from another load) does not keep that container out of the
+/// cache.
+#[cfg(test)]
+#[test]
+fn a_lookup_refused_by_stolen_work_keeps_the_container_cached() {
+    static RAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    fn stolen() {
+        RAN.store(true, std::sync::atomic::Ordering::Relaxed);
+        let deep: HashSet<ObjectId> = (0..MAX_LOOKUP_DEPTH as u32).map(|n| (1_000_000 + n, 0)).collect();
+        assert!(matches!(
+            Reader::new(b"").get_object((1, 0), &mut deep.clone()),
+            Err(Error::ReferenceLimit)
+        ));
+    }
+    let options = crate::SaveOptions::builder()
+        .use_object_streams(true)
+        .use_xref_streams(true)
+        .max_objects_per_stream(1000)
+        .build();
+    let buffer = saved_document(2, options);
+    let loaded = Document::load_mem(&buffer).unwrap();
+    let container = loaded
+        .reference_table
+        .entries
+        .values()
+        .find_map(|entry| match entry {
+            XrefEntry::Compressed { container, .. } => Some(*container),
+            _ => None,
+        })
+        .expect("an object stream");
+    let mut reader = Reader::new(&buffer);
+    reader.document.reference_table = loaded.reference_table.clone();
+    crate::object_stream::DURING_PARSE.set(Some(stolen));
+    let decoded = reader.object_stream(container, &mut HashSet::new());
+    crate::object_stream::DURING_PARSE.set(None);
+    decoded.unwrap();
+    assert!(RAN.load(std::sync::atomic::Ordering::Relaxed), "the stolen work ran");
+    assert!(reader.object_streams.lock().unwrap().contains_key(&container));
 }
 
 /// PdfCraft patch: a decode whose own lookup chain the cap refused is still not cached.
