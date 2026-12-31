@@ -137,7 +137,14 @@ abstract class UniffiBindgen : DefaultTask() {
             val what = if (written.isEmpty()) "nothing" else written.joinToString()
             throw GradleException("uniffi-bindgen wrote $what to $out, not ${expectedFile.get()}")
         }
-        logger.lifecycle("uniffi-bindgen wrote ${written.joinToString()}")
+        // ...and that it holds the library's interface, not only UniFFI's helpers (its calls into
+        // the library are named uniffi_<library>_fn_…)
+        val bindings = File(out, expectedFile.get()).readText()
+        val calls = Regex("""\buniffi_pdfcraft_android_fn_\w+""").findAll(bindings).map { it.value }.toSet()
+        val types = Regex("""(?m)^(?:open |data |sealed |enum )?(?:class|interface|object) (\w+)""").findAll(bindings).map { it.groupValues[1] }.toList()
+        val summary = "${expectedFile.get()} (${bindings.lines().size} lines, ${calls.size} library functions; ${types.joinToString()})"
+        if (calls.isEmpty()) throw GradleException("uniffi-bindgen wrote $summary: no function of the library")
+        logger.lifecycle("uniffi-bindgen wrote $summary")
     }
 }
 
