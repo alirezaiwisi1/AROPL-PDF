@@ -51,6 +51,16 @@ val appVersionCode: Int = run {
 val releaseKeystore: String? = providers.environmentVariable("PDFCRAFT_KEYSTORE").orNull
 val unsignedRelease: Boolean = providers.gradleProperty("pdfcraft.unsigned").orNull == "true"
 
+// The Kotlin bindings' path under the bindgen task's folder: uniffi.toml's package_name as folders,
+// then the namespace (the library's name) .kt
+val uniffiBindingsFile: Provider<String> =
+    providers.fileContents(layout.projectDirectory.file("../../uniffi.toml")).asText.map { toml ->
+        val pkg = requireNotNull(Regex("""(?m)^\s*package_name\s*=\s*"([^"]+)"""").find(toml)) {
+            "apps/pdfcraft-android/uniffi.toml names no [bindings.kotlin] package_name"
+        }.groupValues[1]
+        pkg.replace('.', '/') + "/pdfcraft_android.kt"
+    }
+
 /** rustup's `cargo` (Android Studio may not see rustup's PATH), else `cargo` from PATH; `CARGO` overrides. */
 val cargoExecutable: String = run {
     val exe = if (System.getProperty("os.name").lowercase().startsWith("windows")) "cargo.exe" else "cargo"
@@ -95,12 +105,19 @@ abstract class CargoNdkBuild : DefaultTask() {
     }
 }
 
-/** Generates the Kotlin bindings from the library cargo built (UniFFI library mode). */
+/**
+ * Generates the Kotlin bindings from the library cargo built (UniFFI library mode). Fails unless
+ * uniffi-bindgen wrote [expectedFile] (the package uniffi.toml names): uniffi-bindgen exits 0 even
+ * when it writes nothing, or writes the bindings to its default package, and the build would then
+ * only fail later, in compileKotlin, with every binding type unresolved.
+ */
 abstract class UniffiBindgen : DefaultTask() {
     @get:Inject abstract val execOperations: ExecOperations
     @get:Input abstract val cargo: Property<String>
     @get:Input abstract val workspaceDir: Property<String>
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val library: RegularFileProperty
+    /** The bindings file, relative to [outputDir]: `io/github/…/pdfcraft_android.kt`. */
+    @get:Input abstract val expectedFile: Property<String>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
     @TaskAction
@@ -115,6 +132,12 @@ abstract class UniffiBindgen : DefaultTask() {
                 "generate", library.get().asFile.absolutePath, "--language", "kotlin", "--out-dir", out.absolutePath, "--no-format",
             )
         }
+        val written = out.walk().filter { it.isFile }.map { it.relativeTo(out).invariantSeparatorsPath }.sorted().toList()
+        if (expectedFile.get() !in written) {
+            val what = if (written.isEmpty()) "nothing" else written.joinToString()
+            throw GradleException("uniffi-bindgen wrote $what to $out, not ${expectedFile.get()}")
+        }
+        logger.lifecycle("uniffi-bindgen wrote ${written.joinToString()}")
     }
 }
 
@@ -317,6 +340,7 @@ androidComponents {
             cargo.set(cargoExecutable)
             workspaceDir.set(cargoWorkspaceDir.absolutePath)
             library.set(cargoBuild.flatMap { it.outputDir.file("${rustAbis.first()}/libpdfcraft_android.so") })
+            expectedFile.set(uniffiBindingsFile)
         }
         val assetsDir = File(cargoWorkspaceDir, "assets")
         val res = tasks.register<PdfcraftAssets>("pdfcraftResources$name") {
