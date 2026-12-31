@@ -1045,6 +1045,51 @@ mod tests {
         assert!((36.0..=42.0).contains(&word.rect[1]) && (66.0..=72.0).contains(&word.rect[3]), "{word:?}");
     }
 
+    /// `fit_to_ink` on drawn pixels: the run of ink rows at the box's middle, an `i`'s dot two
+    /// rows above it joined, the next line six rows below left out.
+    #[test]
+    fn a_box_is_drawn_in_to_its_lines_ink() {
+        let (w, h) = (200u32, 120u32);
+        let mut px = vec![255u8; (w * h * 3) as usize];
+        let mut ink = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let o = ((y * w + x) * 3) as usize;
+                    px[o..o + 3].copy_from_slice(&[0, 0, 0]);
+                }
+            }
+        };
+        // The line: rows 40 to 59, columns 30 to 149; an `i`'s dot on rows 35 to 37 (two blank
+        // rows, 38 and 39, above the line); the next line from row 66 (six blank rows, 60 to 65).
+        ink(30, 40, 150, 60);
+        ink(60, 35, 64, 38);
+        ink(20, 66, 170, 86);
+        let got = fit_to_ink(&px, w, h, [10.0, 20.0, 190.0, 64.0]);
+        assert_eq!(got, [29.0, 34.0, 151.0, 61.0], "the dot joins, a pixel of room around");
+        // The detector's grown box reaches into the next line: still only this line.
+        let got = fit_to_ink(&px, w, h, [10.0, 22.0, 190.0, 76.0]);
+        assert_eq!(got, [29.0, 34.0, 151.0, 61.0], "the line below stays out");
+    }
+
+    /// `fit_to_ink` leaves alone a box with no ink in it and a box wholly off the image, and
+    /// keeps a box that runs off the image's edge inside it.
+    #[test]
+    fn a_box_without_ink_or_off_the_image_is_left_as_it_is() {
+        let (w, h) = (100u32, 60u32);
+        let mut px = vec![255u8; (w * h * 3) as usize];
+        assert_eq!(fit_to_ink(&px, w, h, [10.0, 10.0, 90.0, 50.0]), [10.0, 10.0, 90.0, 50.0]);
+        for y in 20..30 {
+            for x in 80..100 {
+                let o = ((y * w + x) * 3) as usize;
+                px[o..o + 3].copy_from_slice(&[0, 0, 0]);
+            }
+        }
+        assert_eq!(fit_to_ink(&px, w, h, [120.0, 10.0, 180.0, 50.0]), [120.0, 10.0, 180.0, 50.0]);
+        assert_eq!(fit_to_ink(&px, w, h, [-5.0, 70.0, 50.0, 90.0]), [-5.0, 70.0, 50.0, 90.0]);
+        let got = fit_to_ink(&px, w, h, [70.0, 10.0, 130.0, 45.0]);
+        assert_eq!(got, [79.0, 19.0, 100.0, 31.0], "ink to the edge, clipped to the image");
+    }
+
     fn line(text: &str, rect: [f32; 4]) -> Line {
         Line { words: vec![Word { text: text.into(), rect }] }
     }
