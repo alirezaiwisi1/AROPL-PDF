@@ -216,13 +216,176 @@ fn combine(latin: Vec<Line>, arabic: Vec<crate::arabic::ReadLine>) -> Vec<Line> 
             out.push(line);
         }
     }
-    // Reading order: top to bottom, then left to right.
-    out.sort_by(|a, b| {
-        let ay = a.words.first().map(|w| w.rect[1]).unwrap_or(0.0);
-        let by = b.words.first().map(|w| w.rect[1]).unwrap_or(0.0);
-        ay.total_cmp(&by)
-    });
-    out
+    reading_order(out)
+}
+
+/// A line's box: around all its words.
+fn line_box(line: &Line) -> [f32; 4] {
+    line.words
+        .iter()
+        .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, w| [b[0].min(w.rect[0]), b[1].min(w.rect[1]), b[2].max(w.rect[2]), b[3].max(w.rect[3])])
+}
+
+/// Two columns of running text side by side for at least this many rows (under or between lines
+/// that span both) are read column by column; fewer are a couplet, a label table or a label
+/// beside a formula, read row by row.
+const COLUMN_ROWS: usize = 6;
+/// Rows of two lines with a gap between them that show where a gutter runs.
+const MIN_COLUMN_ROWS: usize = 3;
+/// Running text: the median line fills this share of its column's width (labels are ragged).
+const FULL_WIDTH: f32 = 0.7;
+
+/// The page's lines in reading order, following Ketab OCR 1.8.1's reading-order rules
+/// (iw4p/ketab-ocr `book/layout/rules.py`, `rows` and `_in_rows`, Apache-2.0; see
+/// ATTRIBUTION.toml), as far as they apply here: there is no column finder in front of them, so
+/// the whole page is the one column.
+///
+/// - Lines whose middles are within half a line height of a row's first are one row (the two
+///   halves of a couplet, a label beside its value or a formula, a table row), whatever a pixel
+///   of tilt does to their tops. A row reads right to left, unless no line in it is mostly
+///   Persian or Arabic letters and some line has Latin ones: then left to right.
+/// - Rows of two lines with a gutter between them (at least [`MIN_COLUMN_ROWS`]) say where the
+///   gutter runs. A line across it (a spanning title) ends a stretch; a stretch of at least
+///   [`COLUMN_ROWS`] such rows with running text on both sides is two columns, read right
+///   column then left (left then right for Latin text), each in the same way.
+///
+/// Rows are top to bottom, as before.
+fn reading_order(lines: Vec<Line>) -> Vec<Line> {
+    let boxes: Vec<[f32; 4]> = lines.iter().map(line_box).collect();
+    let rtl: Vec<bool> = lines.iter().map(|l| mostly_rtl(&l.text())).collect();
+    let latin: Vec<bool> = lines.iter().map(|l| l.text().chars().any(|c| c.is_ascii_alphabetic())).collect();
+    let hm = line_height(&boxes);
+    let all: Vec<usize> = (0..lines.len()).collect();
+    let order = Order { boxes: &boxes, rtl: &rtl, latin: &latin, hm }.in_rows(&all);
+    let mut slots: Vec<Option<Line>> = lines.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| slots.get_mut(i).and_then(Option::take)).collect()
+}
+
+/// More Persian or Arabic letters (U+0600 to U+06FF, Persian digits among them) than Latin ones:
+/// a line read right to left (Ketab OCR's `_rtl`).
+fn mostly_rtl(text: &str) -> bool {
+    let arabic = text.chars().filter(|c| ('\u{0600}'..='\u{06FF}').contains(c)).count();
+    arabic > text.chars().filter(|c| c.is_ascii_alphabetic()).count()
+}
+
+/// The typical text height: the median height of line-shaped boxes (at least three times wider
+/// than tall), else of all of them (Ketab OCR's `line_height`).
+fn line_height(boxes: &[[f32; 4]]) -> f32 {
+    let long: Vec<f32> = boxes.iter().filter(|b| b[2] - b[0] > 3.0 * (b[3] - b[1])).map(|b| b[3] - b[1]).collect();
+    median(if long.is_empty() { boxes.iter().map(|b| b[3] - b[1]).collect() } else { long })
+}
+
+/// The median, the mean of the middle two for an even count (numpy's); 0 for none.
+fn median(mut v: Vec<f32>) -> f32 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f32::total_cmp);
+    let n = v.len();
+    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
+}
+
+/// What [`reading_order`] knows of each line.
+struct Order<'a> {
+    boxes: &'a [[f32; 4]],
+    rtl: &'a [bool],
+    latin: &'a [bool],
+    hm: f32,
+}
+
+impl Order<'_> {
+    /// The lines grouped into rows (middles within half a line height of the row's first), top
+    /// to bottom.
+    fn rows(&self, ids: &[usize]) -> Vec<Vec<usize>> {
+        let mid = |i: usize| (self.boxes[i][1] + self.boxes[i][3]) / 2.0;
+        let mut sorted = ids.to_vec();
+        sorted.sort_by(|&a, &b| mid(a).total_cmp(&mid(b)));
+        let mut out: Vec<(f32, Vec<usize>)> = Vec::new();
+        for i in sorted {
+            match out.last_mut() {
+                Some((first, row)) if (mid(i) - *first).abs() < 0.5 * self.hm => row.push(i),
+                _ => out.push((mid(i), vec![i])),
+            }
+        }
+        out.into_iter().map(|(_, row)| row).collect()
+    }
+
+    /// Read left to right: no line mostly Persian or Arabic, and some Latin.
+    fn ltr(&self, ids: &[usize]) -> bool {
+        !ids.iter().any(|&i| self.rtl[i]) && ids.iter().any(|&i| self.latin[i])
+    }
+
+    /// Each row in turn, right to left (or left to right, see [`Self::ltr`]).
+    fn by_rows(&self, rows: &[Vec<usize>]) -> Vec<usize> {
+        let mut out = Vec::new();
+        for row in rows {
+            let mut row = row.clone();
+            if self.ltr(&row) {
+                row.sort_by(|&a, &b| self.boxes[a][0].total_cmp(&self.boxes[b][0]));
+            } else {
+                row.sort_by(|&a, &b| self.boxes[b][2].total_cmp(&self.boxes[a][2]));
+            }
+            out.extend(row);
+        }
+        out
+    }
+
+    /// Running text: the median line at least [`FULL_WIDTH`] of the side's width.
+    fn full(&self, side: &[usize]) -> bool {
+        if side.is_empty() {
+            return false;
+        }
+        let mut widths: Vec<f32> = side.iter().map(|&i| self.boxes[i][2] - self.boxes[i][0]).collect();
+        widths.sort_by(f32::total_cmp);
+        let right = side.iter().map(|&i| self.boxes[i][2]).fold(f32::MIN, f32::max);
+        let left = side.iter().map(|&i| self.boxes[i][0]).fold(f32::MAX, f32::min);
+        widths[widths.len() / 2] >= FULL_WIDTH * (right - left)
+    }
+
+    /// `ids` in reading order (Ketab OCR's `_in_rows`).
+    fn in_rows(&self, ids: &[usize]) -> Vec<usize> {
+        let rows = self.rows(ids);
+        let b = self.boxes;
+        // Where a gutter runs: the middle of the gap in each row of two lines that have one.
+        let gaps: Vec<f32> = rows
+            .iter()
+            .filter(|row| row.len() == 2)
+            .filter_map(|row| {
+                let (right, left) = if b[row[0]][2] >= b[row[1]][2] { (row[0], row[1]) } else { (row[1], row[0]) };
+                (b[left][2] < b[right][0]).then(|| (b[left][2] + b[right][0]) / 2.0)
+            })
+            .collect();
+        if gaps.len() < MIN_COLUMN_ROWS {
+            return self.by_rows(&rows);
+        }
+        let x = median(gaps);
+        let mut out = Vec::new();
+        let mut stretch: Vec<Vec<usize>> = Vec::new();
+        let flush = |stretch: &mut Vec<Vec<usize>>, out: &mut Vec<usize>| {
+            let both = stretch.iter().filter(|row| row.iter().any(|&i| b[i][2] <= x) && row.iter().any(|&i| b[i][0] >= x)).count();
+            let members: Vec<usize> = stretch.iter().flatten().copied().collect();
+            let right: Vec<usize> = members.iter().copied().filter(|&i| b[i][0] >= x).collect();
+            let left: Vec<usize> = members.iter().copied().filter(|&i| b[i][2] <= x).collect();
+            if both >= COLUMN_ROWS && members.len() < ids.len() && self.full(&right) && self.full(&left) {
+                let (first, second) = if self.ltr(&members) { (left, right) } else { (right, left) };
+                out.extend(self.in_rows(&first));
+                out.extend(self.in_rows(&second));
+            } else {
+                out.extend(self.by_rows(stretch));
+            }
+            stretch.clear();
+        };
+        for row in rows {
+            if row.iter().any(|&i| b[i][0] < x && x < b[i][2]) {
+                flush(&mut stretch, &mut out);
+                out.extend(self.by_rows(&[row]));
+            } else {
+                stretch.push(row);
+            }
+        }
+        flush(&mut stretch, &mut out);
+        out
+    }
 }
 
 /// `rect` drawn in to the ink of the line it holds. The Latin detector's boxes are grown well
@@ -870,6 +1033,93 @@ mod tests {
         assert!(word.rect[0] >= 10.0 && word.rect[0] < 60.0, "{word:?}");
         // The box is drawn in to the letters (40 to 68 pixels down), not the detector's grown box.
         assert!((36.0..=42.0).contains(&word.rect[1]) && (66.0..=72.0).contains(&word.rect[3]), "{word:?}");
+    }
+
+    fn line(text: &str, rect: [f32; 4]) -> Line {
+        Line { words: vec![Word { text: text.into(), rect }] }
+    }
+
+    fn texts(lines: &[Line]) -> Vec<String> {
+        lines.iter().map(Line::text).collect()
+    }
+
+    /// Ketab OCR 1.8.1's case: a couplet between prose lines, its left half a pixel higher, reads
+    /// right half first; a Latin row and a row of Persian beside a formula keep their own ways.
+    #[test]
+    fn a_row_of_lines_side_by_side_reads_right_to_left_unless_it_is_latin() {
+        let prose = |y: f32, t: &str| line(t, [100.0, y, 900.0, y + 24.0]);
+        let page = vec![
+            prose(100.0, "سطر اول نثر"),
+            line("نیمهٔ چپ", [150.0, 150.0, 450.0, 174.0]),
+            line("نیمهٔ راست", [550.0, 151.0, 850.0, 175.0]),
+            prose(200.0, "سطر بعد"),
+        ];
+        assert_eq!(texts(&reading_order(page)), ["سطر اول نثر", "نیمهٔ راست", "نیمهٔ چپ", "سطر بعد"]);
+        let row = |l: &str, r: &str| {
+            vec![prose(100.0, "سطر اول نثر"), line(r, [600.0, 151.0, 900.0, 175.0]), line(l, [100.0, 150.0, 400.0, 174.0]), prose(200.0, "سطر بعد")]
+        };
+        assert_eq!(texts(&reading_order(row("Golestan,", "Saadi"))), ["سطر اول نثر", "Golestan,", "Saadi", "سطر بعد"]);
+        assert_eq!(texts(&reading_order(row("2*2 = 4", "مثال :"))), ["سطر اول نثر", "مثال :", "2*2 = 4", "سطر بعد"]);
+        assert_eq!(texts(&reading_order(row("E = mc2", "(۵-۳)"))), ["سطر اول نثر", "(۵-۳)", "E = mc2", "سطر بعد"]);
+        // A Latin label beside its value, the value's top a few pixels higher: left first.
+        let form = vec![line("Name:", [30.0, 104.0, 80.0, 118.0]), line("Alireza", [90.0, 100.0, 200.0, 120.0])];
+        assert_eq!(texts(&reading_order(form)), ["Name:", "Alireza"]);
+    }
+
+    /// Ketab OCR 1.8.1's case: prose in two columns under a line that spans both reads the right
+    /// column top to bottom, then the left one, not the two line by line; Latin columns read
+    /// left column first. Without the spanning line (or with too few rows) it stays row by row.
+    #[test]
+    fn two_columns_under_a_spanning_line_read_column_by_column() {
+        let words = [
+            "این کتاب",
+            "در سال",
+            "چاپ شد و",
+            "به دست",
+            "خوانندگان",
+            "رسید که",
+            "و بعد",
+            "از آن",
+            "نیز",
+            "بارها",
+            "دوباره",
+            "به چاپ",
+            "رسید تا",
+            "امروز",
+        ];
+        let page = |title: Option<&str>, words: &[&str]| {
+            let mut lines: Vec<Line> = title.map(|t| line(t, [100.0, 100.0, 900.0, 124.0])).into_iter().collect();
+            for (k, pair) in words.chunks(2).enumerate() {
+                let y = 150.0 + 50.0 * k as f32;
+                lines.push(line(pair[0], [550.0, y + 1.0, 900.0, y + 25.0]));
+                lines.push(line(pair[1], [100.0, y, 450.0, y + 24.0]));
+            }
+            lines
+        };
+        let right: Vec<&str> = words.iter().step_by(2).copied().collect();
+        let left: Vec<&str> = words.iter().skip(1).step_by(2).copied().collect();
+        let mut want = vec!["عنوان سرتاسری"];
+        want.extend(&right);
+        want.extend(&left);
+        assert_eq!(texts(&reading_order(page(Some("عنوان سرتاسری"), &words))), want);
+        // No line across the gutter: nothing says the rows are columns, so each row reads right to left.
+        assert_eq!(texts(&reading_order(page(None, &words))), words);
+        // Three rows under the title are a few couplets, not columns.
+        assert_eq!(texts(&reading_order(page(Some("عنوان سرتاسری"), &words[..6]))), [&["عنوان سرتاسری"], &words[..6]].concat());
+        // Latin columns: the left one first.
+        let latin = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen"];
+        let got = texts(&reading_order(page(Some("A title across both"), &latin)));
+        let mut want = vec!["A title across both"];
+        want.extend(latin.iter().skip(1).step_by(2));
+        want.extend(latin.iter().step_by(2));
+        assert_eq!(got, want);
+    }
+
+    /// The Persian line finder's full-width lines, one per row, stay top to bottom.
+    #[test]
+    fn full_width_lines_stay_top_to_bottom() {
+        let page: Vec<Line> = (0..5).map(|k| line(&format!("سطر {k}"), [80.0, 100.0 + 40.0 * k as f32, 920.0, 130.0 + 40.0 * k as f32])).collect();
+        assert_eq!(texts(&reading_order(page)), ["سطر 0", "سطر 1", "سطر 2", "سطر 3", "سطر 4"]);
     }
 
     mod test_image {

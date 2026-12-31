@@ -2372,7 +2372,7 @@ source = "https://huggingface.co/iw4p/ketab-ocr (models/v10.onnx; the alphabet f
 licence = "Apache-2.0"
 licence_file = "assets/models/ketab_v10.LICENCE.txt"
 kind = "model"
-usage = "Reads printed Persian (Arabic script) on scanned pages, run in the engine (rten) on the lines found by the ink on the page; the bundled Latin models (PP-OCRv6) read Latin script only. The line preparation and the visual-to-reading-order step (the `_islands` candidate of its bidi.py) are PdfCraft's own Rust following the ketab-ocr package (Apache-2.0)"
+usage = "Reads printed Persian (Arabic script) on scanned pages, run in the engine (rten) on the lines found by the ink on the page; the bundled Latin models (PP-OCRv6) read Latin script only. The line preparation, the visual-to-reading-order step (the `_islands` candidate of its bidi.py) and the order of a page's lines (`rows` and `_in_rows` of its book/layout/rules.py, v1.8.1: a row of lines side by side right to left, two columns joined by a spanning line column by column) are PdfCraft's own Rust following the ketab-ocr package (Apache-2.0)"
 sha256 = "98208e30cc78d10baa4db833f6152904b70ff36d9690fb96dc310ae23e15d144"
 
 [[asset]]
