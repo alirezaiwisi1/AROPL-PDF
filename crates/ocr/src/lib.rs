@@ -243,7 +243,8 @@ const FULL_WIDTH: f32 = 0.7;
 /// - Lines whose middles are within half a line height of a row's first are one row (the two
 ///   halves of a couplet, a label beside its value or a formula, a table row), whatever a pixel
 ///   of tilt does to their tops. A row reads right to left, unless no line in it is mostly
-///   Persian or Arabic letters and some line has Latin ones: then left to right.
+///   Persian or Arabic letters and some line has Latin ones, or none has letters and the page
+///   is mostly Latin: then left to right.
 /// - Rows of two lines with a gutter between them (at least [`MIN_COLUMN_ROWS`]) say where the
 ///   gutter runs. A line across it (a spanning title) ends a stretch; a stretch of at least
 ///   [`COLUMN_ROWS`] such rows with running text on both sides is two columns, read right
@@ -254,9 +255,10 @@ fn reading_order(lines: Vec<Line>) -> Vec<Line> {
     let boxes: Vec<[f32; 4]> = lines.iter().map(line_box).collect();
     let rtl: Vec<bool> = lines.iter().map(|l| mostly_rtl(&l.text())).collect();
     let latin: Vec<bool> = lines.iter().map(|l| l.text().chars().any(|c| c.is_ascii_alphabetic())).collect();
+    let page_rtl = mostly_rtl(&lines.iter().map(Line::text).collect::<Vec<_>>().join(" "));
     let hm = line_height(&boxes);
     let all: Vec<usize> = (0..lines.len()).collect();
-    let order = Order { boxes: &boxes, rtl: &rtl, latin: &latin, hm }.in_rows(&all);
+    let order = Order { boxes: &boxes, rtl: &rtl, latin: &latin, page_rtl, hm }.in_rows(&all);
     let mut slots: Vec<Option<Line>> = lines.into_iter().map(Some).collect();
     order.into_iter().filter_map(|i| slots.get_mut(i).and_then(Option::take)).collect()
 }
@@ -290,6 +292,8 @@ struct Order<'a> {
     boxes: &'a [[f32; 4]],
     rtl: &'a [bool],
     latin: &'a [bool],
+    /// The page as a whole is more Persian or Arabic letters than Latin ones ([`mostly_rtl`]).
+    page_rtl: bool,
     hm: f32,
 }
 
@@ -310,9 +314,12 @@ impl Order<'_> {
         out.into_iter().map(|(_, row)| row).collect()
     }
 
-    /// Read left to right: no line mostly Persian or Arabic, and some Latin.
+    /// Read left to right: no line mostly Persian or Arabic, and either some Latin or a page
+    /// that is not mostly Persian or Arabic. A row with no letters at all (an invoice's
+    /// quantities and amounts, `2  $10.00  $20.00`) takes the page's direction: left to right on
+    /// a Latin page, right to left on a Persian one, as Ketab OCR reads it there.
     fn ltr(&self, ids: &[usize]) -> bool {
-        !ids.iter().any(|&i| self.rtl[i]) && ids.iter().any(|&i| self.latin[i])
+        !ids.iter().any(|&i| self.rtl[i]) && (!self.page_rtl || ids.iter().any(|&i| self.latin[i]))
     }
 
     /// Each row in turn, right to left (or left to right, see [`Self::ltr`]).
@@ -1064,6 +1071,30 @@ mod tests {
         // A Latin label beside its value, the value's top a few pixels higher: left first.
         let form = vec![line("Name:", [30.0, 104.0, 80.0, 118.0]), line("Alireza", [90.0, 100.0, 200.0, 120.0])];
         assert_eq!(texts(&reading_order(form)), ["Name:", "Alireza"]);
+    }
+
+    /// A row of numbers and amounts has no letters to give it a direction: on a Latin page it
+    /// reads left to right like the page (an invoice row `2  $10.00  $20.00`), on a Persian
+    /// page right to left, as Ketab OCR reads it.
+    #[test]
+    fn a_row_without_letters_reads_in_the_pages_direction() {
+        let row = |y: f32| {
+            vec![line("2", [100.0, y, 120.0, y + 20.0]), line("$10.00", [300.0, y, 380.0, y + 20.0]), line("$20.00", [500.0, y, 580.0, y + 20.0])]
+        };
+        let mut latin = vec![line("Invoice 1042", [100.0, 40.0, 400.0, 60.0]), line("Qty Price Amount", [100.0, 80.0, 580.0, 100.0])];
+        latin.extend(row(120.0));
+        assert_eq!(texts(&reading_order(latin)), ["Invoice 1042", "Qty Price Amount", "2", "$10.00", "$20.00"]);
+        let mut persian = vec![line("صورت‌حساب شماره ۱۰۴۲", [100.0, 40.0, 580.0, 60.0]), line("تعداد قیمت مبلغ", [100.0, 80.0, 580.0, 100.0])];
+        persian.extend(row(120.0));
+        assert_eq!(texts(&reading_order(persian)), ["صورت‌حساب شماره ۱۰۴۲", "تعداد قیمت مبلغ", "$20.00", "$10.00", "2"]);
+        // A Latin page with one Persian name on it is still a Latin page.
+        let mut mixed = vec![
+            line("Invoice for", [100.0, 40.0, 250.0, 60.0]),
+            line("علیرضا", [300.0, 40.0, 400.0, 60.0]),
+            line("Qty Price Amount", [100.0, 80.0, 580.0, 100.0]),
+        ];
+        mixed.extend(row(120.0));
+        assert_eq!(texts(&reading_order(mixed))[3..], ["2", "$10.00", "$20.00"]);
     }
 
     /// Ketab OCR 1.8.1's case: prose in two columns under a line that spans both reads the right
