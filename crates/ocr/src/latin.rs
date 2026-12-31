@@ -170,6 +170,8 @@ fn boxes(pred: &[f32], nw: usize, nh: usize, sx: f32, sy: f32) -> Vec<Quad> {
 
 /// A page taller than this many times its width is read in slices ([`det_tiles`]).
 const TALL: usize = 2;
+/// At most this many slices per image ([`det_tiles`]): past it the slices grow, and shrink.
+const MAX_DET_TILES: usize = 64;
 
 /// One slice of the image the detector reads: rows `y0..y1`, read at `nw` × `nh`; of its boxes,
 /// those whose middles fall in `keep` (image rows) are kept.
@@ -195,7 +197,8 @@ fn det_size(w: usize, h: usize) -> (usize, usize) {
 /// long screenshot) shrunk that way left its letters a pixel or two high: a 1080 × 6000 receipt
 /// went to 160 × 960, its 12-pixel text to 2, and read as nothing. It is read instead in
 /// page-shaped slices (4 : 3 tall, each shrunk as a page is, so the detector's memory and the
-/// letters' size are a page's), a quarter of each overlapping the next. Each box is kept from
+/// letters' size are a page's; a narrow strip's slices are [`DET_MAX_SIDE`] high and not shrunk,
+/// and past [`MAX_DET_TILES`] slices they grow and shrink), a quarter of each overlapping the next. Each box is kept from
 /// the one slice whose share of the overlaps holds its middle: a line up to an eighth of a slice
 /// high that one slice cuts through lies whole inside the slice that keeps it.
 ///
@@ -206,13 +209,17 @@ fn det_tiles(w: usize, h: usize) -> Vec<DetTile> {
         let (nw, nh) = det_size(w, h);
         return vec![DetTile { y0: 0, y1: h, keep: (f32::MIN, f32::MAX), nw, nh }];
     }
-    let tile = (w * 4).div_ceil(3).max(1);
+    // A slice is at least as tall as the detector reads (a narrower slice gains nothing: it is
+    // not shrunk, and a strip a few pixels wide cut 4 : 3 made thousands of slices), and tall
+    // enough that there are at most MAX_DET_TILES of them; at most the image.
+    let tile = (w * 4).div_ceil(3).max(DET_MAX_SIDE).max((h * 4).div_ceil(3 * MAX_DET_TILES)).min(h);
+    // When there is more than one slice, each is at least DET_MAX_SIDE high, so the overlap is
+    // at least 240 rows.
     let overlap = tile / 4;
     let stride = tile - overlap;
     let mut starts: Vec<usize> = (0..).map(|k| k * stride).take_while(|&y0| y0 + tile < h).collect();
-    // The last slice ends at the bottom of the page.
+    // The last slice ends at the bottom of the page (strictly below the last start: no repeat).
     starts.push(h - tile);
-    starts.dedup();
     let (nw, nh) = det_size(w, tile);
     let n = starts.len();
     (0..n)
@@ -599,6 +606,50 @@ mod tests {
         // Old size for comparison: the whole receipt at 960 high left its text 2 pixels.
         let (_, nh) = det_size(w, h);
         assert!(12.0 * nh as f32 / h as f32 <= 2.0);
+    }
+
+    /// A very narrow, very tall image (a strip a few pixels wide) is read in slices at least a
+    /// page high, never shrunk, overlapping, a bounded number of them, each row's box kept by
+    /// exactly one slice.
+    #[test]
+    fn a_narrow_strip_is_read_in_few_slices() {
+        for (w, h) in [(1, 5000), (2, 5000), (3, 27_800), (20, 4000), (700, 1500), (1, 10_000_000)] {
+            let tiles = det_tiles(w, h);
+            let n = tiles.len();
+            assert!(n <= MAX_DET_TILES, "{w} x {h}: {n} slices");
+            assert!(n <= h.div_ceil(720), "{w} x {h}: {n} slices");
+            assert_eq!((tiles[0].y0, tiles[n - 1].y1, tiles[0].keep.0, tiles[n - 1].keep.1), (0, h, f32::MIN, f32::MAX));
+            for t in &tiles {
+                let tile = t.y1 - t.y0;
+                assert!(tile >= DET_MAX_SIDE.min(h), "{w} x {h}: {t:?}");
+                // Letters keep their size: rows are not shrunk while the slice fits the detector.
+                if tile <= DET_MAX_SIDE {
+                    assert!(t.nh.abs_diff(tile) <= 16, "{w} x {h}: {t:?}");
+                }
+            }
+            for pair in tiles.windows(2) {
+                assert!(pair[1].y0 < pair[0].y1, "{w} x {h}: slices overlap: {pair:?}");
+                assert_eq!(pair[0].keep.1, pair[1].keep.0, "{w} x {h}: kept shares meet: {pair:?}");
+            }
+            // Every row, slice boundaries included, is kept by exactly one slice.
+            let step = (h / 5000).max(1);
+            for y in (0..h).step_by(step).chain([h - 1]) {
+                for middle in [y as f32, y as f32 + 0.5] {
+                    let keepers = tiles.iter().filter(|t| t.keep.0 <= middle && middle < t.keep.1).count();
+                    assert_eq!(keepers, 1, "{w} x {h}: row {middle}");
+                }
+            }
+            for t in &tiles {
+                for edge in [t.keep.0, t.keep.1] {
+                    if edge != f32::MIN && edge != f32::MAX {
+                        assert_eq!(tiles.iter().filter(|u| u.keep.0 <= edge && edge < u.keep.1).count(), 1, "{w} x {h}: edge {edge}");
+                    }
+                }
+            }
+        }
+        // 3 x 27 800 took about 9 000 detector runs; now one per 720 rows.
+        assert!(det_tiles(3, 27_800).len() <= 27_800usize.div_ceil(720));
+        assert!(det_tiles(20, 4000).len() <= 4000usize.div_ceil(720));
     }
 
     /// The candidate cap counts line boxes, not regions: a page whose top is speckled with more
