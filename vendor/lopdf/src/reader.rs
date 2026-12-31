@@ -370,9 +370,6 @@ pub struct Reader<'a> {
     /// re-decodes the whole container, which is quadratic in the number of
     /// such streams.
     object_streams: Mutex<HashMap<u32, Option<Arc<ObjectStream>>>>,
-    /// PdfCraft patch: how many lookups `MAX_LOOKUP_DEPTH` has refused. A container decoded while
-    /// the cap refused a lookup depends on the caller's path, so it is not cached.
-    lookup_limit_hits: std::sync::atomic::AtomicUsize,
     /// Puts the objects on the calling thread (`Some(false)`) or rayon's pool
     /// (`Some(true)`) whatever the document's size.
     #[cfg(all(test, feature = "rayon"))]
@@ -409,6 +406,15 @@ pub const MAX_NESTING_DEPTH: usize = 100;
 /// PdfCraft patch: a valid stream /Length resolves in at most three lookups (the length, the object stream holding
 /// it, and that stream's own /Length); longer lookup chains overflowed the stack.
 const MAX_LOOKUP_DEPTH: usize = 16;
+
+thread_local! {
+    /// PdfCraft patch: how many lookups `MAX_LOOKUP_DEPTH` has refused on this thread. A lookup
+    /// chain runs on one thread from start to end, so a count that changed while a container
+    /// was decoded means the cap refused a lookup of that decode's own chain, which depends on
+    /// the caller's path. (A count for the whole document let a refusal on another of rayon's
+    /// threads keep a good container out of the cache, to be decoded again on every lookup.)
+    static LOOKUP_LIMIT_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Cap on reconstructed cross-reference entries, bounding memory on hostile inputs.
 const MAX_RECONSTRUCTED_OBJECTS: usize = 1_000_000;
@@ -545,7 +551,6 @@ impl<'a> Reader<'a> {
             normal_offsets: Vec::new(),
             free_without_xref_stream: BTreeSet::new(),
             object_streams: Mutex::default(),
-            lookup_limit_hits: Default::default(),
             #[cfg(all(test, feature = "rayon"))]
             parallel: None,
         }
@@ -1307,7 +1312,7 @@ impl<'a> Reader<'a> {
     /// the caller's resolution path in `already_seen`, not on the container,
     /// and a caller coming by another path may read the same container fine.
     fn object_stream(&self, container: u32, already_seen: &mut HashSet<ObjectId>) -> Result<Arc<ObjectStream>> {
-        let limit_hits = self.lookup_limit_hits.load(std::sync::atomic::Ordering::Relaxed);
+        let limit_hits = LOOKUP_LIMIT_HITS.get();
         if let Some(cached) = self.object_streams.lock().unwrap().get(&container) {
             return cached
                 .clone()
@@ -1317,11 +1322,9 @@ impl<'a> Reader<'a> {
             .get_object((container, 0), already_seen)
             .and_then(|object| ObjectStream::new_with_limit(object.as_stream()?, self.max_decompressed_size))
             .map(Arc::new);
-        // PdfCraft patch: nor is a decode during which the lookup cap refused a lookup (its stream /Length may
-        // have been dropped), since the same container read by a shorter path decodes fine.
-        if !matches!(decoded, Err(Error::ReferenceCycle(_)))
-            && self.lookup_limit_hits.load(std::sync::atomic::Ordering::Relaxed) == limit_hits
-        {
+        // PdfCraft patch: nor is a decode during which the lookup cap refused a lookup of its own chain (its
+        // stream /Length may have been dropped), since the same container read by a shorter path decodes fine.
+        if !matches!(decoded, Err(Error::ReferenceCycle(_))) && LOOKUP_LIMIT_HITS.get() == limit_hits {
             self.object_streams
                 .lock()
                 .unwrap()
@@ -1334,8 +1337,11 @@ impl<'a> Reader<'a> {
         // PdfCraft patch: each top-level lookup starts with an empty set and every nested lookup adds one object, so
         // the set's size is the depth of the lookup chain.
         if already_seen.len() >= MAX_LOOKUP_DEPTH {
-            warn!("lookup chain deeper than {MAX_LOOKUP_DEPTH} at object {} {}", id.0, id.1);
-            self.lookup_limit_hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            warn!(
+                "lookup chain deeper than {MAX_LOOKUP_DEPTH} at object {} {}",
+                id.0, id.1
+            );
+            LOOKUP_LIMIT_HITS.set(LOOKUP_LIMIT_HITS.get().wrapping_add(1));
             return Err(Error::ReferenceLimit);
         }
         if already_seen.contains(&id) {
@@ -3064,4 +3070,91 @@ fn sequential_and_parallel_loads_treat_a_malformed_object_alike() {
         assert_eq!(sequential.objects.len(), intact.objects.len() - 1);
         assert_same_document(&sequential, &parallel);
     }
+}
+
+/// PdfCraft patch: the lookup cap refusing a lookup on one thread does not keep another thread's
+/// container out of the cache. (With one count for the whole document, every container decoded
+/// while another thread hit the cap was decoded again on every later lookup: quadratic in a
+/// crafted file's object streams.)
+#[cfg(all(test, feature = "rayon"))]
+#[test]
+fn a_lookup_refused_on_another_thread_keeps_the_container_cached() {
+    let options = crate::SaveOptions::builder()
+        .use_object_streams(true)
+        .use_xref_streams(true)
+        .max_objects_per_stream(1000)
+        .build();
+    let buffer = saved_document(2, options);
+    let loaded = Document::load_mem(&buffer).unwrap();
+    let container = loaded
+        .reference_table
+        .entries
+        .values()
+        .find_map(|entry| match entry {
+            XrefEntry::Compressed { container, .. } => Some(*container),
+            _ => None,
+        })
+        .expect("an object stream");
+    let mut reader = Reader::new(&buffer);
+    reader.document.reference_table = loaded.reference_table.clone();
+    let reader = &reader;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let refused = std::sync::atomic::AtomicUsize::new(0);
+    let cached = std::thread::scope(|scope| {
+        // Another thread whose lookups the cap refuses, over and over.
+        scope.spawn(|| {
+            let deep: HashSet<ObjectId> = (0..MAX_LOOKUP_DEPTH as u32).map(|n| (1_000_000 + n, 0)).collect();
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                assert!(matches!(
+                    reader.get_object((1, 0), &mut deep.clone()),
+                    Err(Error::ReferenceLimit)
+                ));
+                refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        while refused.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+            std::thread::yield_now();
+        }
+        let mut cached = 0;
+        for _ in 0..200 {
+            reader.object_streams.lock().unwrap().clear();
+            reader.object_stream(container, &mut HashSet::new()).unwrap();
+            cached += usize::from(reader.object_streams.lock().unwrap().contains_key(&container));
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        cached
+    });
+    assert!(refused.into_inner() > 0);
+    assert_eq!(cached, 200, "every decode of a good container is cached");
+}
+
+/// PdfCraft patch: a decode whose own lookup chain the cap refused is still not cached.
+#[cfg(all(test, feature = "rayon"))]
+#[test]
+fn a_container_read_past_the_lookup_cap_is_not_cached() {
+    let options = crate::SaveOptions::builder()
+        .use_object_streams(true)
+        .use_xref_streams(true)
+        .max_objects_per_stream(1000)
+        .build();
+    let buffer = saved_document(2, options);
+    let loaded = Document::load_mem(&buffer).unwrap();
+    let container = loaded
+        .reference_table
+        .entries
+        .values()
+        .find_map(|entry| match entry {
+            XrefEntry::Compressed { container, .. } => Some(*container),
+            _ => None,
+        })
+        .expect("an object stream");
+    let mut reader = Reader::new(&buffer);
+    reader.document.reference_table = loaded.reference_table.clone();
+    // A chain already at the cap: the container itself is refused.
+    let mut deep: HashSet<ObjectId> = (0..MAX_LOOKUP_DEPTH as u32).map(|n| (1_000_000 + n, 0)).collect();
+    assert!(reader.object_stream(container, &mut deep).is_err());
+    assert!(!reader.object_streams.lock().unwrap().contains_key(&container));
+    // By a short path it decodes, and is kept.
+    reader.object_stream(container, &mut HashSet::new()).unwrap();
+    assert!(reader.object_streams.lock().unwrap().contains_key(&container));
 }
