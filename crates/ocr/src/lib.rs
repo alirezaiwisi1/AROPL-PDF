@@ -571,14 +571,17 @@ impl ArabicLayer {
     /// page's Persian was left out of the layer, leaving only the Latin models' rubbish.) A word
     /// whose new glyphs no longer fit is left out on its own, like a word no font can show.
     pub fn new(words: &[PlacedWord]) -> Option<Self> {
-        let face = pdfcraft_fonts::document_arabic_font()?;
+        // The face is read once for the whole layer (its bundled bytes are borrowed, not copied):
+        // shaping each word from the bytes compared all 845 KB of them against the last face
+        // shaped, word after word.
+        let face = pdfcraft_fonts::source_shaping::ShapingFace::new_static(pdfcraft_fonts::document_arabic_font()?.bytes)?;
         let mut out = Vec::new();
         let mut codes: std::collections::HashMap<(u32, String), u8> = std::collections::HashMap::new();
         for (i, w) in words.iter().enumerate() {
             if !is_arabic_script(&w.text) {
                 continue;
             }
-            let Ok(run) = pdfcraft_fonts::source_shaping::shape(face.bytes, &w.text) else { continue };
+            let Ok(run) = pdfcraft_fonts::source_shaping::shape_with(&face, &w.text) else { continue };
             if run.glyphs.is_empty() || !(run.advance.is_finite() && run.advance > 0.0) {
                 continue;
             }

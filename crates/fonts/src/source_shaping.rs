@@ -23,19 +23,60 @@ pub fn required(text: &str) -> bool {
         .any(|c| matches!(u32::from(c), 0x0300..=0x036f | 0x0590..=0x0fff | 0x1780..=0x17ff | 0x200c..=0x200f | 0x202a..=0x202e | 0x2066..=0x2069))
 }
 
+/// A face read for shaping: harfrust's font, which holds the face's data and its parsed layout
+/// tables. Make one per face and shape every run of it with [`shape_with`] (an OCR layer shapes
+/// every word of a page in the same face).
+#[derive(Clone)]
+pub struct ShapingFace(harfrust::Font);
+
+impl ShapingFace {
+    /// A face over bytes that live as long as the program (a bundled font): nothing is copied.
+    pub fn new_static(bytes: &'static [u8]) -> Option<ShapingFace> {
+        harfrust::Font::new(bytes, 0).map(ShapingFace)
+    }
+
+    /// A face over a copy of `bytes`.
+    pub fn new(bytes: &[u8]) -> Option<ShapingFace> {
+        harfrust::Font::new(bytes.to_vec(), 0).map(ShapingFace)
+    }
+
+    /// The face's own data.
+    fn bytes(&self) -> &[u8] {
+        match self.0.source() {
+            harfrust::font::Source::Blob(blob) => blob,
+            _ => &[],
+        }
+    }
+}
+
+/// Shape `text` in the face `bytes`. A caller shaping many runs of one face makes a
+/// [`ShapingFace`] once and uses [`shape_with`].
 pub fn shape(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
+    if let Some(early) = check(text) {
+        return early;
+    }
+    shape_with(&shaping_face(bytes).ok_or("the font cannot be read for shaping")?, text)
+}
+
+/// The answer for a row [`shape`] does not shape: one too long or of several lines, or empty.
+fn check(text: &str) -> Option<Result<ShapedRun, String>> {
     if text.len() > 262_144 || text.contains(['\n', '\r']) {
-        return Err("shape one bounded text row at a time".into());
+        return Some(Err("shape one bounded text row at a time".into()));
     }
-    if text.is_empty() {
-        return Ok(ShapedRun { glyphs: Vec::new(), advance: 0.0 });
+    text.is_empty().then(|| Ok(ShapedRun { glyphs: Vec::new(), advance: 0.0 }))
+}
+
+/// [`shape`] in a face already read.
+pub fn shape_with(face: &ShapingFace, text: &str) -> Result<ShapedRun, String> {
+    if let Some(early) = check(text) {
+        return early;
     }
-    let face = FontRef::new(bytes).map_err(|e| e.to_string())?;
-    if text.chars().any(|c| matches!(u32::from(c), 0x0600..=0x06ff | 0x0750..=0x077f | 0x08a0..=0x0fff | 0x1780..=0x17ff)) && face.gsub().is_err() {
+    let tables = FontRef::new(face.bytes()).map_err(|e| e.to_string())?;
+    if text.chars().any(|c| matches!(u32::from(c), 0x0600..=0x06ff | 0x0750..=0x077f | 0x08a0..=0x0fff | 0x1780..=0x17ff)) && tables.gsub().is_err() {
         return Err("the source subset has no contextual substitution tables; select its full font".into());
     }
-    let font = shaping_font(bytes).ok_or("the font cannot be read for shaping")?;
-    let shaper = ShaperFont::new(&font);
+    let font = &face.0;
+    let shaper = ShaperFont::new(font);
     let em = f64::from(font.units_per_em().max(1));
     let base = if unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl { Level::rtl() } else { Level::ltr() };
     let bidi = ParagraphBidiInfo::new(text, Some(base));
@@ -77,22 +118,21 @@ pub fn shape(bytes: &[u8], text: &str) -> Result<ShapedRun, String> {
     Ok(ShapedRun { glyphs, advance: x })
 }
 
-/// harfrust's font for `bytes`. harfrust owns its font data and keeps its layout tables with it,
-/// so the last face shaped on this thread is kept (compared by content, which is cheap next to
-/// reading its tables again): an OCR layer shapes every word of a page in the same face.
-fn shaping_font(bytes: &[u8]) -> Option<harfrust::Font> {
+/// The face for `bytes`, for [`shape`]. The last face shaped on this thread is kept, as the
+/// font alone: it holds its own copy of the data, which is what a new call is compared against.
+fn shaping_face(bytes: &[u8]) -> Option<ShapingFace> {
     thread_local! {
-        static LAST: std::cell::RefCell<Option<(Vec<u8>, harfrust::Font)>> = const { std::cell::RefCell::new(None) };
+        static LAST: std::cell::RefCell<Option<ShapingFace>> = const { std::cell::RefCell::new(None) };
     }
     LAST.with_borrow_mut(|last| {
-        if let Some((kept, font)) = last.as_ref()
-            && kept.as_slice() == bytes
+        if let Some(face) = last.as_ref()
+            && face.bytes() == bytes
         {
-            return Some(font.clone());
+            return Some(face.clone());
         }
-        let font = harfrust::Font::new(bytes.to_vec(), 0)?;
-        *last = Some((bytes.to_vec(), font.clone()));
-        Some(font)
+        let face = ShapingFace::new(bytes)?;
+        *last = Some(face.clone());
+        Some(face)
     })
 }
 
@@ -111,4 +151,25 @@ pub fn outline(bytes: &[u8], id: GlyphId) -> Result<crate::GlyphOutline, crate::
         return Ok(crate::GlyphOutline { contours: Vec::new(), width, bbox: [0.0, 0.0, width, 0.0] });
     }
     crate::script::bounded_outline(&font, id, width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The face kept for the next call is the font alone, holding the one copy of the bytes it
+    /// is compared against (a copy kept beside it held a 16 MB face twice per thread); the same
+    /// bytes again make no new copy.
+    #[test]
+    fn the_kept_face_holds_its_bytes_once() {
+        let bytes = crate::document_arabic_font().expect("bundled Arabic face").bytes;
+        let first = shaping_face(bytes).expect("face");
+        assert_eq!(first.bytes(), bytes);
+        assert!(!std::ptr::eq(first.bytes(), bytes), "a borrowed slice is copied once, into the font");
+        let again = shaping_face(bytes).expect("face");
+        assert!(std::ptr::eq(first.bytes(), again.bytes()), "the kept font's own bytes are reused");
+        // A face over bundled bytes copies nothing.
+        let fixed = ShapingFace::new_static(bytes).expect("face");
+        assert!(std::ptr::eq(fixed.bytes(), bytes));
+    }
 }

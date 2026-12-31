@@ -183,3 +183,17 @@ const SOURCE_FACE: &str = r#"
 12@21.1850,0.0000 ""
 advance 21.4200
 "#;
+
+/// [`pdfcraft_fonts::source_shaping::shape_with`] in a face read once shapes as `shape` does.
+#[test]
+fn shaping_in_a_face_read_once_is_the_same() {
+    use pdfcraft_fonts::source_shaping::{ShapedRun, ShapingFace, shape, shape_with};
+    let bytes = pdfcraft_fonts::document_arabic_font().expect("bundled Arabic face").bytes;
+    let face = ShapingFace::new_static(bytes).expect("face");
+    let glyphs = |r: &ShapedRun| r.glyphs.iter().map(|g| (g.id, g.position, g.text.clone())).collect::<Vec<_>>();
+    for text in ["سلام", "کتاب‌ها", "ابا الصادق: ۵۹", ""] {
+        let (a, b) = (shape(bytes, text).expect("shape"), shape_with(&face, text).expect("shape_with"));
+        assert_eq!(a.advance, b.advance, "{text}");
+        assert_eq!(glyphs(&a), glyphs(&b), "{text}");
+    }
+}
