@@ -167,8 +167,9 @@ impl Ocr {
             })
             .filter(|l| !l.words.is_empty())
             .collect();
-        let Some(arabic) = arabic else { return Ok(latin) };
-        Ok(combine(latin, arabic.read_page(&rgb, width, height)))
+        // The Latin lines come in the detector's order; `combine` puts the page in reading
+        // order, with or without the Arabic model's lines.
+        Ok(combine(latin, arabic.map(|a| a.read_page(&rgb, width, height)).unwrap_or_default()))
     }
 }
 
@@ -1045,6 +1046,42 @@ mod tests {
         assert!((36.0..=42.0).contains(&word.rect[1]) && (66.0..=72.0).contains(&word.rect[3]), "{word:?}");
     }
 
+    /// A tall receipt (1080 × 6000) with 21-pixel letters: shrunk whole to 960 pixels high its
+    /// letters were 3 pixels and nothing was read. Each line is read, including one that the
+    /// first two slices both cut through, and once each.
+    #[test]
+    fn a_tall_receipt_is_read_line_by_line() {
+        let Some(models) = Models::find() else {
+            eprintln!("skipped: OCR models not installed");
+            return;
+        };
+        let ocr = Ocr::load(&models).unwrap();
+        let (w, h) = (1080u32, 6000u32);
+        let mut px = vec![255u8; (w * h * 4) as usize];
+        // The first two slices (1440 rows) overlap on rows 1080 to 1440.
+        let rows = [100u32, 1250, 3000, 5800];
+        for y in rows {
+            test_image::draw(&mut px, w, "HELLO WORLD", 3, 60, y);
+        }
+        let lines = ocr.recognize(&px, w, h).unwrap();
+        let text: Vec<String> = lines.iter().map(Line::text).collect();
+        let hello = lines.iter().flat_map(|l| &l.words).filter(|w| w.text.contains("HELL")).count();
+        assert_eq!(hello, rows.len(), "{text:?}");
+    }
+
+    /// Lines with no Persian come back top to bottom and, along a row, left to right, whatever
+    /// order the detector found them in, with or without the Arabic model: a small label whose
+    /// top is lower than its taller neighbour's is still read first.
+    #[test]
+    fn latin_lines_alone_are_put_in_reading_order() {
+        let lines = vec![
+            line("Total", [100.0, 300.0, 200.0, 320.0]),
+            line("$20.00", [500.0, 96.0, 600.0, 140.0]),
+            line("Name:", [100.0, 112.0, 160.0, 126.0]),
+        ];
+        assert_eq!(texts(&combine(lines, Vec::new())), ["Name:", "$20.00", "Total"]);
+    }
+
     /// `fit_to_ink` on drawn pixels: the run of ink rows at the box's middle, an `i`'s dot two
     /// rows above it joined, the next line six rows below left out.
     #[test]
@@ -1204,6 +1241,17 @@ mod tests {
     mod test_image {
         /// "HELLO WORLD" drawn with blocky 5×7 letters, 4 pixels per dot, black on white.
         pub fn hello() -> (u32, u32, Vec<u8>) {
+            let text = "HELLO WORLD";
+            let (dot, x0, y0) = (4u32, 40u32, 40u32);
+            let (w, h) = (x0 * 2 + text.len() as u32 * 6 * dot, y0 * 2 + 7 * dot);
+            let mut px = vec![255u8; (w * h * 4) as usize];
+            draw(&mut px, w, text, dot, x0, y0);
+            (w, h, px)
+        }
+
+        /// `text` in blocky 5×7 letters, `dot` pixels per dot, black, its top left at `x0`, `y0`
+        /// of an RGBA image `w` pixels wide.
+        pub fn draw(px: &mut [u8], w: u32, text: &str, dot: u32, x0: u32, y0: u32) {
             const GLYPHS: &[(char, [&str; 7])] = &[
                 ('H', ["X...X", "X...X", "X...X", "XXXXX", "X...X", "X...X", "X...X"]),
                 ('E', ["XXXXX", "X....", "X....", "XXXX.", "X....", "X....", "XXXXX"]),
@@ -1213,10 +1261,6 @@ mod tests {
                 ('R', ["XXXX.", "X...X", "X...X", "XXXX.", "X.X..", "X..X.", "X...X"]),
                 ('D', ["XXXX.", "X...X", "X...X", "X...X", "X...X", "X...X", "XXXX."]),
             ];
-            let text = "HELLO WORLD";
-            let (dot, x0, y0) = (4u32, 40u32, 40u32);
-            let (w, h) = (x0 * 2 + text.len() as u32 * 6 * dot, y0 * 2 + 7 * dot);
-            let mut px = vec![255u8; (w * h * 4) as usize];
             for (i, c) in text.chars().enumerate() {
                 let Some((_, rows)) = GLYPHS.iter().find(|g| g.0 == c) else { continue };
                 for (ry, row) in rows.iter().enumerate() {
@@ -1235,7 +1279,6 @@ mod tests {
                     }
                 }
             }
-            (w, h, px)
         }
     }
 }

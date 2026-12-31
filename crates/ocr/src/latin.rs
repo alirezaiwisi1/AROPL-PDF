@@ -1,9 +1,10 @@
 //! Latin text recognition with PaddleOCR's PP-OCRv6 small models (Apache-2.0), run by rten.
 //!
 //! A page is read in two steps, as PaddleOCR does:
-//! - detection: the page, shrunk so its longer side is at most [`DET_MAX_SIDE`] pixels, gives a
-//!   map of how likely each pixel is to be text; its connected regions become line boxes
-//!   (differentiable binarisation post-processing: threshold, score, unclip);
+//! - detection: the page, shrunk so its longer side is at most [`DET_MAX_SIDE`] pixels (a page
+//!   much taller than wide in page-shaped slices, see [`det_tiles`]), gives a map of how likely
+//!   each pixel is to be text; its connected regions become line boxes (differentiable
+//!   binarisation post-processing: threshold, score, unclip);
 //! - recognition: each box is cut out, scaled to [`REC_HEIGHT`] pixels high and read; the
 //!   model's per-step classes are decoded with CTC over the model's own character list.
 //!
@@ -36,7 +37,7 @@ const DET_THRESH: f32 = 0.2;
 const BOX_THRESH: f32 = 0.45;
 /// How far a region is grown back out (the model draws shrunk text regions).
 const UNCLIP: f32 = 1.4;
-/// At most this many regions per page.
+/// At most this many line boxes per page.
 const MAX_CANDIDATES: usize = 3000;
 /// Lines are read this many pixels high.
 const REC_HEIGHT: usize = 48;
@@ -61,7 +62,8 @@ impl Recognizer {
         Ok(Recognizer { det: load(det)?, rec: load(rec)?, classes: classes() })
     }
 
-    /// Read the Latin lines of an RGB image, `width` × `height` pixels, in reading order.
+    /// Read the Latin lines of an RGB image, `width` × `height` pixels. They come in the order
+    /// the detector found them; the caller puts the page's lines in reading order.
     pub fn read_page(&self, rgb: &[u8], width: u32, height: u32) -> Result<Vec<Line>, String> {
         let (w, h) = (width as usize, height as usize);
         if w == 0 || h == 0 || rgb.len() < w * h * 3 {
@@ -79,12 +81,27 @@ impl Recognizer {
         Ok(lines)
     }
 
-    /// The line boxes of the image, in reading order (top to bottom in 20-pixel bands, then left
-    /// to right), as PaddleOCR sorts them.
+    /// The line boxes of the image, read slice by slice ([`det_tiles`]).
     fn detect(&self, rgb: &[u8], w: usize, h: usize) -> Result<Vec<Quad>, String> {
-        let r = (DET_MAX_SIDE as f32 / w.max(h) as f32).min(1.0);
-        let round32 = |v: usize| (((v as f32 * r) / 32.0).round() as usize * 32).max(32);
-        let (nw, nh) = (round32(w), round32(h));
+        let mut quads = Vec::new();
+        for tile in det_tiles(w, h) {
+            let rows = rgb.get(tile.y0 * w * 3..tile.y1 * w * 3).ok_or("tile past the image")?;
+            let pred = self.text_map(rows, w, tile.y1 - tile.y0, tile.nw, tile.nh)?;
+            let (sx, sy) = (w as f32 / tile.nw as f32, (tile.y1 - tile.y0) as f32 / tile.nh as f32);
+            for quad in boxes(&pred, tile.nw, tile.nh, sx, sy) {
+                let middle = quad.iter().map(|p| p[1]).sum::<f32>() / 4.0 + tile.y0 as f32;
+                if tile.keep.0 <= middle && middle < tile.keep.1 {
+                    quads.push(quad.map(|[x, y]| [x, y + tile.y0 as f32]));
+                }
+            }
+        }
+        quads.truncate(MAX_CANDIDATES);
+        Ok(quads)
+    }
+
+    /// The detector's map of how likely each pixel is to be text, for an RGB image `w` × `h`
+    /// read at `nw` × `nh`.
+    fn text_map(&self, rgb: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Result<Vec<f32>, String> {
         let small = resize(rgb, w, h, nw, nh);
         // BGR, as the model was trained (PaddleOCR reads images with OpenCV).
         const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
@@ -103,30 +120,7 @@ impl Recognizer {
         if shape[2] != nh || shape[3] != nw {
             return Err(format!("detection output is {shape:?}, not {nh} x {nw}"));
         }
-        let (sx, sy) = (w as f32 / nw as f32, h as f32 / nh as f32);
-        let mut quads: Vec<Quad> = regions(&pred, nw, nh)
-            .into_iter()
-            .take(MAX_CANDIDATES)
-            .filter_map(|pixels| {
-                let score = pixels.iter().map(|&(x, y)| pred[y as usize * nw + x as usize]).sum::<f32>() / pixels.len() as f32;
-                let rect = min_area_rect(&pixels)?;
-                if rect.size[0].min(rect.size[1]) < 3.0 || score < BOX_THRESH {
-                    return None;
-                }
-                // Grow by area × ratio / perimeter on every side, as pyclipper's offset of the
-                // box does (its round corners leave the bounding rectangle exactly this).
-                let d = rect.size[0] * rect.size[1] * UNCLIP / (2.0 * (rect.size[0] + rect.size[1]));
-                let grown = Rect { size: [rect.size[0] + 2.0 * d, rect.size[1] + 2.0 * d], ..rect };
-                if grown.size[0].min(grown.size[1]) < 5.0 {
-                    return None;
-                }
-                Some(order(grown.corners().map(|[x, y]| [x * sx, y * sy])))
-            })
-            .collect();
-        quads.sort_by(|a, b| {
-            ((a[0][1] / 20.0).round(), a[0][0]).partial_cmp(&((b[0][1] / 20.0).round(), b[0][0])).unwrap_or(std::cmp::Ordering::Equal)
-        });
-        Ok(quads)
+        Ok(pred)
     }
 
     /// Read one cut-out line (RGB, `cw` × `ch`).
@@ -145,6 +139,90 @@ impl Recognizer {
         let (shape, probs): ([usize; 3], Vec<f32>) = value.into_shape_vec().map_err(|e| format!("recognition output: {e}"))?;
         Ok(decode(&probs, shape[1], shape[2], &self.classes))
     }
+}
+
+/// The line boxes of a detection map `nw` × `nh`, in image pixels (`sx`, `sy` pixels per map
+/// pixel): its regions that are line-sized and score at least [`BOX_THRESH`], grown back out,
+/// at most [`MAX_CANDIDATES`] of them. The cap counts boxes, not regions: a page speckled with
+/// noise has thousands of regions too small to be a line, which came first in the scan and used
+/// up the cap before the page's lines were reached.
+fn boxes(pred: &[f32], nw: usize, nh: usize, sx: f32, sy: f32) -> Vec<Quad> {
+    regions(pred, nw, nh)
+        .into_iter()
+        .filter_map(|pixels| {
+            let score = pixels.iter().map(|&(x, y)| pred[y as usize * nw + x as usize]).sum::<f32>() / pixels.len() as f32;
+            let rect = min_area_rect(&pixels)?;
+            if rect.size[0].min(rect.size[1]) < 3.0 || score < BOX_THRESH {
+                return None;
+            }
+            // Grow by area × ratio / perimeter on every side, as pyclipper's offset of the
+            // box does (its round corners leave the bounding rectangle exactly this).
+            let d = rect.size[0] * rect.size[1] * UNCLIP / (2.0 * (rect.size[0] + rect.size[1]));
+            let grown = Rect { size: [rect.size[0] + 2.0 * d, rect.size[1] + 2.0 * d], ..rect };
+            if grown.size[0].min(grown.size[1]) < 5.0 {
+                return None;
+            }
+            Some(order(grown.corners().map(|[x, y]| [x * sx, y * sy])))
+        })
+        .take(MAX_CANDIDATES)
+        .collect()
+}
+
+/// A page taller than this many times its width is read in slices ([`det_tiles`]).
+const TALL: usize = 2;
+
+/// One slice of the image the detector reads: rows `y0..y1`, read at `nw` × `nh`; of its boxes,
+/// those whose middles fall in `keep` (image rows) are kept.
+#[derive(Clone, Debug, PartialEq)]
+struct DetTile {
+    y0: usize,
+    y1: usize,
+    keep: (f32, f32),
+    nw: usize,
+    nh: usize,
+}
+
+/// The size the detector reads a `w` × `h` image at: its longer side at most [`DET_MAX_SIDE`],
+/// both sides multiples of 32 (the network's stride).
+fn det_size(w: usize, h: usize) -> (usize, usize) {
+    let r = (DET_MAX_SIDE as f32 / w.max(h) as f32).min(1.0);
+    let round32 = |v: usize| (((v as f32 * r) / 32.0).round() as usize * 32).max(32);
+    (round32(w), round32(h))
+}
+
+/// The slices the detector reads a `w` × `h` image in. A page is one slice, shrunk so its longer
+/// side is [`DET_MAX_SIDE`]. A page more than [`TALL`] times as tall as it is wide (a receipt, a
+/// long screenshot) shrunk that way left its letters a pixel or two high: a 1080 × 6000 receipt
+/// went to 160 × 960, its 12-pixel text to 2, and read as nothing. It is read instead in
+/// page-shaped slices (4 : 3 tall, each shrunk as a page is, so the detector's memory and the
+/// letters' size are a page's), a quarter of each overlapping the next. Each box is kept from
+/// the one slice whose share of the overlaps holds its middle: a line up to an eighth of a slice
+/// high that one slice cuts through lies whole inside the slice that keeps it.
+///
+/// (PaddleOCR 3 reads at full size up to a 4000-pixel side, `limit_type: min`, `max_side_limit:
+/// 4000`; on a phone a 1080 × 4000 page would take six times a page's detector memory.)
+fn det_tiles(w: usize, h: usize) -> Vec<DetTile> {
+    if h <= TALL * w {
+        let (nw, nh) = det_size(w, h);
+        return vec![DetTile { y0: 0, y1: h, keep: (f32::MIN, f32::MAX), nw, nh }];
+    }
+    let tile = (w * 4).div_ceil(3).max(1);
+    let overlap = tile / 4;
+    let stride = tile - overlap;
+    let mut starts: Vec<usize> = (0..).map(|k| k * stride).take_while(|&y0| y0 + tile < h).collect();
+    // The last slice ends at the bottom of the page.
+    starts.push(h - tile);
+    starts.dedup();
+    let (nw, nh) = det_size(w, tile);
+    let n = starts.len();
+    (0..n)
+        .map(|k| {
+            let (y0, y1) = (starts[k], starts[k] + tile);
+            let from = if k == 0 { f32::MIN } else { (y0 + (starts[k - 1] + tile)) as f32 / 2.0 };
+            let to = if k + 1 == n { f32::MAX } else { (starts[k + 1] + y1) as f32 / 2.0 };
+            DetTile { y0, y1, keep: (from, to), nw, nh }
+        })
+        .collect()
 }
 
 /// The class list: blank, the dictionary, a space. Characters the text layer can't write
@@ -487,6 +565,67 @@ mod tests {
         let text: String = read.chars.iter().map(|(c, _)| c.as_str()).collect();
         assert_eq!(text, "aaab");
         assert_eq!(read.chars.iter().map(|(_, t)| *t).collect::<Vec<_>>(), vec![0, 3, 5, 6]);
+    }
+
+    /// A page is read whole at the size it always was; a tall receipt in page-shaped slices
+    /// whose letters keep a readable size, which cover every row, overlap, and share the page
+    /// out between them with no row kept twice or left out.
+    #[test]
+    fn a_tall_page_is_read_in_page_shaped_slices() {
+        // A 200 dpi letter page: one slice, 736 x 960, as measured for DET_MAX_SIDE.
+        assert_eq!(det_tiles(1696, 2208), vec![DetTile { y0: 0, y1: 2208, keep: (f32::MIN, f32::MAX), nw: 736, nh: 960 }]);
+        // A landscape page and a legal page stay whole too.
+        assert_eq!(det_tiles(3300, 2550).len(), 1);
+        assert_eq!(det_tiles(2550, 4200).len(), 1);
+        // A 1080 x 6000 receipt with 12-pixel text.
+        let (w, h) = (1080, 6000);
+        let tiles = det_tiles(w, h);
+        assert!(tiles.len() > 1, "{tiles:?}");
+        assert_eq!((tiles[0].y0, tiles.last().map(|t| t.y1)), (0, Some(h)));
+        for t in &tiles {
+            let scale = t.nh as f32 / (t.y1 - t.y0) as f32;
+            assert!(12.0 * scale >= 8.0, "12-pixel text read {} pixels high: {t:?}", 12.0 * scale);
+            assert!(t.nw * t.nh <= 736 * 960 + 32 * 960, "no more than a page's pixels: {t:?}");
+            assert!(t.nw % 32 == 0 && t.nh % 32 == 0);
+            // A box kept from a slice has its middle inside it, an eighth of a slice from its cut edges.
+            let margin = (t.y1 - t.y0) as f32 / 8.0;
+            assert!(t.keep.0 == f32::MIN || t.keep.0 >= t.y0 as f32 + margin, "{t:?}");
+            assert!(t.keep.1 == f32::MAX || t.keep.1 <= t.y1 as f32 - margin, "{t:?}");
+        }
+        for pair in tiles.windows(2) {
+            assert!(pair[1].y0 < pair[0].y1, "slices overlap: {pair:?}");
+            assert_eq!(pair[0].keep.1, pair[1].keep.0, "kept shares meet: {pair:?}");
+        }
+        // Old size for comparison: the whole receipt at 960 high left its text 2 pixels.
+        let (_, nh) = det_size(w, h);
+        assert!(12.0 * nh as f32 / h as f32 <= 2.0);
+    }
+
+    /// The candidate cap counts line boxes, not regions: a page whose top is speckled with more
+    /// specks than the cap (each too small to be a line) still gives the line below them.
+    #[test]
+    fn specks_do_not_use_up_the_box_cap() {
+        let (w, h) = (200, 160);
+        let mut pred = vec![0f32; w * h];
+        let mut specks = 0;
+        'rows: for y in (0..64).step_by(2) {
+            for x in (0..w).step_by(2) {
+                pred[y * w + x] = 1.0;
+                specks += 1;
+                if specks > MAX_CANDIDATES {
+                    break 'rows;
+                }
+            }
+        }
+        for y in 100..112 {
+            for x in 40..160 {
+                pred[y * w + x] = 1.0;
+            }
+        }
+        let found = boxes(&pred, w, h, 1.0, 1.0);
+        assert_eq!(found.len(), 1, "the line, and no speck: {found:?}");
+        let ys: Vec<f32> = found[0].iter().map(|p| p[1]).collect();
+        assert!(ys.iter().all(|&y| (90.0..122.0).contains(&y)), "{ys:?}");
     }
 
     #[test]
